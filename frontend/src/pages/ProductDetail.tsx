@@ -15,9 +15,18 @@ import {
   connectLobbySocket,
   type SocketStatus,
 } from "../websocket/auctionSocket";
+import { formatDateTime } from "../utils/formatDateTime";
+import { getStatusLabel } from "../data/productStatus";
 
 // 엔진 ProductStatus 중 마감 이후의 상태 (낙찰확정, 유찰, 완료)
 const CLOSED_STATUSES = ["SOLD", "UNSOLD", "COMPLETED"];
+const URGENT_SECONDS = 5 * 60;
+const CONNECTION_LABELS: Record<SocketStatus, string> = {
+  connecting: "연결 중",
+  open: "실시간 연결",
+  reconnecting: "재연결 중",
+  closed: "연결 끊김",
+};
 
 function ProductDetail() {
   const { id } = useParams();
@@ -42,6 +51,7 @@ function ProductDetail() {
   const [currentPrice, setCurrentPrice] = useState(0);
   const currentPriceRevision = useRef(0);
   const [endAt, setEndAt] = useState("");
+  const [auctionStatus, setAuctionStatus] = useState("");
   const [isAuctionClosed, setIsAuctionClosed] = useState(false);
   const [winnerId, setWinnerId] = useState<string | null>(null);
   const [winnerUsername, setWinnerUsername] = useState<string | null>(null);
@@ -49,12 +59,18 @@ function ProductDetail() {
   const [bidAmount, setBidAmount] = useState("");
   const [isBidding, setIsBidding] = useState(false);
   const [bidMessage, setBidMessage] = useState("");
+  const [bidMessageType, setBidMessageType] =
+    useState<"success" | "error" | null>(null);
+  const [successfulBidAmount, setSuccessfulBidAmount] =
+    useState<number | null>(null);
   const [socketStatus, setSocketStatus] = useState<SocketStatus>("connecting");
   const [isCancelled, setIsCancelled] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const [cancelMessage, setCancelMessage] = useState("");
   const [cancellingBidId, setCancellingBidId] = useState<string | null>(null);
   const [bidCancelMessage, setBidCancelMessage] = useState("");
+  const [bidCancelMessageType, setBidCancelMessageType] =
+    useState<"success" | "error" | null>(null);
     
   const profileRequestId = useRef(0);
   const profileRefreshTimer = useRef<number | null>(null);
@@ -126,6 +142,7 @@ function ProductDetail() {
         setProduct(foundProduct);
         setCurrentPrice(foundProduct.currentPrice);
         setEndAt(foundProduct.endAt);
+        setAuctionStatus(foundProduct.status);
 
         // 이미 마감된 상품을 열었을 때도 입찰을 막고 결과를 보여준다. 예전에는 실시간 마감 이벤트를
         // 받아야만 막혔고, 새로고침했거나 이벤트를 놓치면 마감된 상품에서도 입찰할 수 있는 것처럼 보였다 (이슈 #153).
@@ -196,14 +213,19 @@ function ProductDetail() {
 
         if (data.event === "auction_cancelled") {
           setIsCancelled(true);
+          setAuctionStatus("CANCELLED");
         }
 
         if (data.event === "auction_extended") {
           setEndAt(data.new_end_at);
+          setAuctionStatus("EXTENDED");
         }
 
         if (data.event === "auction_closed") {
           setIsAuctionClosed(true);
+          setAuctionStatus(
+            data.winner_id !== null ? "SOLD" : "UNSOLD"
+          );
           setWinnerId(data.winner_id);
           setFinalPrice(data.final_price);
           scheduleProfileRefresh();
@@ -237,6 +259,7 @@ function ProductDetail() {
           .then((latest: Product) => {
             if (requestedPriceRevision === currentPriceRevision.current) {
               setCurrentPrice(latest.currentPrice);
+              setAuctionStatus(latest.status);
             }
           })
           .catch((error) => {
@@ -293,6 +316,32 @@ function ProductDetail() {
     };
   }, []);
 
+  // 더 높은 금액의 입찰이 발생하면 기존 입찰 성공 메시지를 제거한다.
+if (
+  bidMessageType === "success" &&
+  successfulBidAmount !== null &&
+  currentPrice > successfulBidAmount
+) {
+  setBidMessage("");
+  setBidMessageType(null);
+  setSuccessfulBidAmount(null);
+}
+
+  useEffect(() => {
+    if (!bidCancelMessage || bidCancelMessageType !== "success") {
+      return;
+    }
+
+    const timerId = window.setTimeout(() => {
+      setBidCancelMessage("");
+      setBidCancelMessageType(null);
+    }, 3000);
+
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [bidCancelMessage, bidCancelMessageType]);
+
   const isEndTimePassed = endAt !== "" && new Date(endAt).getTime() <= now;
   const isBiddingClosed = isAuctionClosed || isEndTimePassed || isCancelled;
 
@@ -300,13 +349,22 @@ function ProductDetail() {
     ? Math.max(0, Math.ceil((new Date(endAt).getTime() - now) / 1000))
     : 0;
 
-  const hours = Math.floor(remainingSeconds / 3600);
+  const days = Math.floor(remainingSeconds / 86400);
+  const hours = Math.floor((remainingSeconds % 86400) / 3600);
   const minutes = Math.floor((remainingSeconds % 3600) / 60);
   const seconds = remainingSeconds % 60;
 
-  const countdown = [hours, minutes, seconds]
+  const formattedTime = [hours, minutes, seconds]
     .map((value) => String(value).padStart(2, "0"))
     .join(":");
+
+  const countdown =
+    days > 0 ? `${days}일 ${formattedTime}` : formattedTime;
+
+  const isUrgent =
+    !isBiddingClosed &&
+    remainingSeconds > 0 &&
+    remainingSeconds <= URGENT_SECONDS;
 
   const highestBid = bidHistory
     .filter((bid) => bid.isValid)
@@ -344,6 +402,9 @@ function ProductDetail() {
   const amount = Number(bidAmount);
 
   setBidMessage("");
+  setBidMessageType("error");
+  setSuccessfulBidAmount(null);
+  setBidCancelMessage("");
 
   if (!amount) {
     setBidMessage("입찰 금액을 입력해주세요.");
@@ -390,6 +451,8 @@ function ProductDetail() {
     }
 
     if (result.isValid) {
+      setSuccessfulBidAmount(amount);
+      setBidMessageType("success");
       setBidMessage(`${amount.toLocaleString()}원 입찰에 성공했습니다.`);
       setBidAmount("");
     } else if (result.reason === "INSUFFICIENT_CREDIT") {
@@ -445,6 +508,7 @@ function ProductDetail() {
     }
 
     setBidCancelMessage("");
+    setBidCancelMessageType("error");
     setCancellingBidId(bid.bidId);
 
     const requestedPriceRevision = currentPriceRevision.current;
@@ -498,6 +562,11 @@ function ProductDetail() {
         );
       }
 
+      setBidMessage("");
+      setBidMessageType(null);
+      setSuccessfulBidAmount(null);
+
+      setBidCancelMessageType("success");
       setBidCancelMessage("입찰이 취소되었습니다.");
 
       void refreshUserProfile();
@@ -535,6 +604,7 @@ function ProductDetail() {
       setIsCancelling(true);
       await cancelAuction(product.id);
       setIsCancelled(true);
+      setAuctionStatus("CANCELLED");
     } catch (error) {
       console.error("경매 취소 실패:", error);
       setCancelMessage(
@@ -548,28 +618,78 @@ function ProductDetail() {
   };
 
   return (
-    <main className="page-container">
-      <div className="product-detail">
-        <div className="product-detail-image">
-          {product.imageUrl ? (
-            <img
-              src={product.imageUrl}
-              alt={product.title}
-              style={{
-                width: "100%",
-                height: "100%",
-                objectFit: "contain",
-              }}
-            />
-          ) : (
-            <span>상품 이미지 없음</span>
-          )}
+  <main className="page-container product-detail-page">
+    <Link to="/" className="detail-back-link">
+      <span aria-hidden="true">←</span>
+      상품 목록으로 돌아가기
+    </Link>
+
+    <div className="product-detail">
+        <div className="product-detail-gallery">
+          <div className="product-detail-image">
+            {product.imageUrl ? (
+              <img
+                src={product.imageUrl}
+                alt={product.title}
+              />
+            ) : (
+              <div className="product-image-placeholder">
+                <svg
+                  width="64"
+                  height="64"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="3" y="3" width="18" height="18" rx="3" />
+                  <circle cx="8.5" cy="8.5" r="1.5" />
+                  <path d="m21 15-5-5L5 21" />
+                </svg>
+
+                <span>상품 이미지 없음</span>
+              </div>
+            )}
+          </div>
+
+          <section className="product-detail-description">
+            <h2>상품 설명</h2>
+
+            <p>{product.description}</p>
+
+            <div className="product-detail-seller">
+              <span>판매자</span>
+              <strong>
+                {product.sellerUsername ?? "정보 없음"}
+              </strong>
+            </div>
+          </section>
         </div>
 
         <div className="product-detail-info">
+          <div className="detail-status-row">
+            <span
+              className={`auction-status-badge status-${auctionStatus.toLowerCase()}`}
+            >
+              {getStatusLabel(auctionStatus)}
+            </span>
+
+            <div
+              className={`live-connection connection-${socketStatus}`}
+              role="status"
+            >
+              <span
+                className="connection-dot"
+                aria-hidden="true"
+              />
+              {CONNECTION_LABELS[socketStatus]}
+            </div>
+          </div>
+
           <h1>{product.title}</h1>
-          <p>{product.description}</p>
-          <p>판매자: {product.sellerUsername ?? "정보 없음"}</p>
 
           {socketStatus === "reconnecting" && (
             <p className="socket-status">
@@ -581,44 +701,85 @@ function ProductDetail() {
               실시간 연결이 끊겼습니다. 새로고침해 주세요.
             </p>
           )}
+<div className="bid-info">
+  <div className="detail-price-panel">
+    <p className="detail-current-price">
+      <span>현재가:</span>{" "}
+      <strong>{currentPrice.toLocaleString()}원</strong>
+    </p>
 
-          <div className="bid-info">
-            <p>
-              시작가: {product.startingPrice.toLocaleString()}원
-            </p>
+    <div className="detail-auction-meta">
+      <p className="detail-highest-bidder">
+        <span>최고 입찰자:</span>{" "}
+        <strong>
+          {highestBid
+            ? (highestBid.bidderUsername ?? highestBid.bidderId)
+            : "아직 입찰자가 없습니다."}
+        </strong>
+      </p>
 
-            <p>
-              현재가: <strong>{currentPrice.toLocaleString()}원</strong>
-            </p>
+      <p>
+        <span>시작가:</span>{" "}
+        <strong>
+          {product.startingPrice.toLocaleString()}원
+        </strong>
+      </p>
 
-            <p>
-              최고 입찰자:{" "}
-              <strong>
-                {highestBid
-                  ? (highestBid.bidderUsername ?? highestBid.bidderId)
-                  : "아직 입찰자가 없습니다."}
-              </strong>
-            </p>
+      <p>
+        <span>최소 입찰 단위:</span>{" "}
+        <strong>
+          {product.bidUnit.toLocaleString()}원
+        </strong>
+      </p>
+    </div>
+  </div>
 
-            <p>
-              최소 입찰 단위: {product.bidUnit.toLocaleString()}원
-            </p>
-            <p>
-              남은 시간:{" "}
-              <strong>
-                {isCancelled
-                  ? "경매 취소"
-                  : isBiddingClosed
-                    ? "경매 종료"
-                    : countdown}
-              </strong>
-            </p>
-            <p>
-              마감 시각:{" "}
-              <strong>
-                {endAt ? new Date(endAt).toLocaleString("ko-KR") : "정보 없음"}
-              </strong>
-            </p>
+  <div
+    className={`detail-countdown ${
+      isUrgent ? "detail-countdown-urgent" : ""
+    } ${isBiddingClosed ? "detail-countdown-closed" : ""}`}
+  >
+    <div className="detail-countdown-header">
+      <span className="countdown-label">
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3 2" />
+        </svg>
+
+        남은 시간:
+      </span>
+
+      {isUrgent && (
+        <span className="detail-urgent-label">
+          마감 임박
+        </span>
+      )}
+    </div>
+
+    <strong className="detail-countdown-value">
+      {isCancelled
+        ? "경매 취소"
+        : isBiddingClosed
+          ? "경매 종료"
+          : countdown}
+    </strong>
+  </div>
+
+  <p className="detail-end-at">
+    <span>마감 시각:</span>{" "}
+    <strong>{formatDateTime(endAt)}</strong>
+  </p>
+
             {isAuctionClosed && (
               <div className="auction-result">
                 <h3>경매 종료</h3>
@@ -650,57 +811,80 @@ function ProductDetail() {
             )}
           </div>
           {user && (
-            <p>
+            <p className="bid-credit-info">
               <strong>사용 가능 크레딧: </strong>
-              {user.availableCredit !== undefined
-                ? `${user.availableCredit.toLocaleString()}원`
-                : "정보를 불러올 수 없습니다."}
+              <span className="bid-credit-amount">
+                {user.availableCredit !== undefined
+                  ? `${user.availableCredit.toLocaleString()}원`
+                  : "정보를 불러올 수 없습니다."}
+              </span>
             </p>
           )}
           {!isBiddingClosed && (
-            <>
-              <input
-                type="number"
-                value={bidAmount}
-                onChange={(e) => setBidAmount(e.target.value)}
-                placeholder="입찰 금액을 입력하세요"
-              />
+            <div className="bid-form">
+              <label className="bid-input-label" htmlFor="bid-amount">
+                입찰 금액
+              </label>
+
+              <div className="bid-input-group">
+                <input
+                  id="bid-amount"
+                  className="bid-amount-input"
+                  type="number"
+                  value={bidAmount}
+                  onChange={(e) => setBidAmount(e.target.value)}
+                  placeholder="입찰 금액을 입력하세요"
+                />
+
+                <button
+                  className="bid-increment-button"
+                  type="button"
+                  onClick={() => {
+                    const minimumBid = currentPrice + product.bidUnit;
+                    const currentAmount = Number(bidAmount);
+
+                    const nextAmount =
+                      currentAmount < minimumBid
+                        ? minimumBid
+                        : currentAmount + product.bidUnit;
+
+                    setBidAmount(String(nextAmount));
+                  }}
+                  disabled={isBidding || isBiddingClosed || cancellingBidId !== null}
+                >
+                  +{product.bidUnit.toLocaleString()}원
+                </button>
+              </div>
 
               <button
-                type="button"
-                onClick={() => {
-                  const minimumBid = currentPrice + product.bidUnit;
-                  const currentAmount = Number(bidAmount);
-
-                  const nextAmount =
-                    currentAmount < minimumBid
-                      ? minimumBid
-                      : currentAmount + product.bidUnit;
-
-                  setBidAmount(String(nextAmount));
-                }}
-                disabled={isBidding || isBiddingClosed || cancellingBidId !== null}
-              >
-                +{product.bidUnit.toLocaleString()}원
-              </button>
-
-              <button
+                className="bid-submit-button"
                 type="button"
                 onClick={handleBid}
                 disabled={isBidding || isBiddingClosed || cancellingBidId !== null}
               >
                 {isBidding ? "입찰 처리 중..." : "입찰하기"}
               </button>
-            </>
+            </div>
           )}
-          {bidMessage && (
-            <p className="bid-message">
-              {bidMessage}
+          {bidMessage && !isBiddingClosed && (
+            <p
+              className={`bid-message ${
+                bidMessageType === "success"
+                  ? "bid-message-success"
+                  : "bid-message-error"
+              }`}
+              role={bidMessageType === "error" ? "alert" : "status"}
+            >
+              <span className="bid-message-icon" aria-hidden="true">
+                {bidMessageType === "success" ? "✓" : "!"}
+              </span>
+              <span>{bidMessage}</span>
             </p>
           )}
           {canCancel && (
             <button
               type="button"
+              className="auction-cancel-button"
               onClick={handleCancel}
               disabled={isCancelling}
             >
@@ -708,62 +892,172 @@ function ProductDetail() {
             </button>
           )}
           {cancelMessage && (
-            <p className="bid-message">
-              {cancelMessage}
+            <p
+              className="bid-message bid-message-error"
+              role="alert"
+            >
+              <span className="bid-message-icon" aria-hidden="true">
+                !
+              </span>
+              <span>{cancelMessage}</span>
             </p>
           )}
-          <section className="bid-history">
-            <h2>입찰 이력</h2>
-
-            {bidHistory.length === 0 ? (
-              <p>아직 입찰 이력이 없습니다.</p>
-            ) : (
-              <ul>
-                {bidHistory.map((bid) => (
-                  <li key={bid.bidId}>
-                    <strong>
-                      {bid.bidderUsername ?? bid.bidderId}
-                    </strong>
-
-                    {" · "}
-                    {bid.amount.toLocaleString()}원
-
-                    {" · "}
-                    {new Date(bid.bidAt).toLocaleString("ko-KR")}
-
-                    {" · "}
-                    {bid.isValid ? "유효 입찰" : "무효 입찰"}
-
-                    {bid.isValid && highestBid?.bidId === bid.bidId && (
-                      <strong> (최고 입찰)</strong>
-                    )}
-
-                    {user &&
-                      bid.bidderId === user.id &&
-                      bid.isValid &&
-                      !isBiddingClosed &&
-                      ["IN_PROGRESS", "EXTENDED"].includes(product.status) && (
-                        <button
-                          type="button"
-                          onClick={() => void handleBidCancel(bid)}
-                          disabled={cancellingBidId !== null || isBidding}
-                        >
-                          {cancellingBidId === bid.bidId
-                            ? "취소 처리 중..."
-                            : "입찰 취소"}
-                        </button>
-                      )}
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            {bidCancelMessage && (
-              <p className="bid-message">{bidCancelMessage}</p>
-            )}
-          </section>
         </div>
       </div>
+      <section className="bid-history">
+  <div className="bid-history-header">
+    <div>
+      <h2>실시간 입찰 이력</h2>
+      <p>경매에 참여한 입찰 내역을 확인할 수 있습니다.</p>
+    </div>
+
+    <span className="bid-history-count">
+      총 <strong>{bidHistory.length}</strong>건
+    </span>
+  </div>
+
+  {bidHistory.length === 0 ? (
+    <div className="bid-history-empty">
+      <svg
+        width="40"
+        height="40"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <rect x="4" y="3" width="16" height="18" rx="2" />
+        <path d="M8 8h8M8 12h8M8 16h5" />
+      </svg>
+
+      <strong>아직 입찰 이력이 없습니다.</strong>
+      <p>
+        {isBiddingClosed
+          ? "등록된 입찰 내역이 없습니다."
+          : "첫 번째 입찰에 참여해 보세요."}
+      </p>
+    </div>
+  ) : (
+    <div className="bid-history-table">
+      <div className="bid-history-table-header">
+        <span>입찰자</span>
+        <span>입찰 금액</span>
+        <span>입찰 시각</span>
+        <span>상태</span>
+        <span>관리</span>
+      </div>
+
+      <ul className="bid-history-list">
+        {bidHistory.map((bid) => {
+          const isHighestBid =
+            bid.isValid && highestBid?.bidId === bid.bidId;
+
+          const isMyBid =
+            user?.id === bid.bidderId;
+
+          const canCancelBid =
+            user &&
+            bid.bidderId === user.id &&
+            bid.isValid &&
+            !isBiddingClosed &&
+            ["IN_PROGRESS", "EXTENDED"].includes(product.status);
+
+          return (
+            <li
+              key={bid.bidId}
+              className={`bid-history-row ${
+                !bid.isValid
+                  ? "bid-history-row-invalid"
+                  : isHighestBid
+                    ? "bid-history-row-highest"
+                    : ""
+              }`}
+            >
+              <div className="bid-history-bidder">
+                <strong>
+                  {bid.bidderUsername ?? bid.bidderId}
+                </strong>
+
+                {isMyBid && (
+                  <span className="bid-history-mine">
+                    나의 입찰
+                  </span>
+                )}
+              </div>
+
+              <strong className="bid-history-amount">
+                {bid.amount.toLocaleString()}원
+              </strong>
+
+              <time
+                className="bid-history-time"
+                dateTime={bid.bidAt}
+              >
+                {new Date(bid.bidAt).toLocaleString("ko-KR")}
+              </time>
+
+              <div className="bid-history-status">
+                <span
+                  className={`bid-history-badge ${
+                    !bid.isValid
+                      ? "bid-history-badge-invalid"
+                      : isHighestBid
+                        ? "bid-history-badge-highest"
+                        : "bid-history-badge-valid"
+                  }`}
+                >
+                  {!bid.isValid
+                    ? "무효 입찰"
+                    : isHighestBid
+                      ? "최고 입찰"
+                      : "유효 입찰"}
+                </span>
+              </div>
+
+              <div className="bid-history-action">
+                {canCancelBid ? (
+                  <button
+                    type="button"
+                    className="bid-history-cancel-button"
+                    onClick={() => void handleBidCancel(bid)}
+                    disabled={cancellingBidId !== null || isBidding}
+                  >
+                    {cancellingBidId === bid.bidId
+                      ? "취소 처리 중..."
+                      : "입찰 취소"}
+                  </button>
+                ) : (
+                  <span className="bid-history-no-action">
+                    —
+                  </span>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  )}
+
+  {bidCancelMessage && !isBiddingClosed && (
+    <p
+      className={`bid-message ${
+      bidCancelMessageType === "success"
+        ? "bid-message-success"
+        : "bid-message-error"
+    }`}
+    role={bidCancelMessageType === "error" ? "alert" : "status"}
+  >
+    <span className="bid-message-icon" aria-hidden="true">
+      {bidCancelMessageType === "success" ? "✓" : "!"}
+    </span>
+    <span>{bidCancelMessage}</span>
+    </p>
+  )}
+</section>
     </main>
   );
 }

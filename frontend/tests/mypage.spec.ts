@@ -140,14 +140,27 @@ test("내가 등록한 경매와 낙찰받은 경매를 카드로 보여주고 �
   await expect(registeredCard.getByRole("heading", { name: "등록한 카메라" })).toBeVisible();
   await expect(registeredCard.getByText("상품 이미지 없음")).toBeVisible();
   await expect(registeredCard.getByText("현재가: 30,000원")).toBeVisible();
-  await expect(registeredCard.getByText("상태: 진행 중")).toBeVisible();
+  await expect(
+    registeredCard.locator(".auction-status-badge")
+  ).toHaveText("진행 중");
+
+  await expect(
+    registeredCard.locator(".auction-status-badge")
+  ).toBeVisible();
   await expect(registeredCard.getByText("남은 시간:")).toBeVisible();
 
   const won = page.locator("section", { has: page.getByRole("heading", { name: "내가 낙찰받은 경매" }) });
   const wonCard = won.locator(".auction-card");
   await expect(wonCard).toHaveCount(1);
   await expect(wonCard.getByText("낙찰가: 75,000원")).toBeVisible();
-  await expect(wonCard.getByText("상태: 낙찰")).toBeVisible();
+
+  await expect(
+    wonCard.locator(".auction-status-badge")
+  ).toHaveText("낙찰");
+
+  await expect(
+    wonCard.locator(".auction-status-badge")
+  ).toBeVisible();
   // 끝난 경매에는 남은 시간을 보여주지 않는다
   await expect(wonCard.getByText("남은 시간:")).toHaveCount(0);
 });
@@ -311,4 +324,160 @@ test("참여한 경매가 없으면 각 탭에 빈 목록 안내를 표시한다
   await expect(
     participated.getByText("현재 참여 중인 경매가 없습니다.")
   ).toBeVisible();
+});
+
+// 이슈 #192 - 마이페이지 크레딧 대시보드 및 사용 현황 시각화
+
+test.describe("마이페이지 크레딧 대시보드", () => {
+  async function mockCreditProfile(
+    page: import("@playwright/test").Page,
+    credit: number,
+    availableCredit?: number
+  ) {
+    await page.route("**/api/users/user-1", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          id: "user-1",
+          username: "alice",
+          email: "alice@test.com",
+          credit,
+          availableCredit,
+          createdAt: "2026-11-01T10:00:00",
+        }),
+      });
+    });
+  }
+
+  test("보유, 사용 가능, 입찰 잠금 크레딧과 사용 비율을 표시한다", async ({
+    page,
+  }) => {
+    await mockCreditProfile(page, 500000, 375000);
+
+    await page.goto("http://localhost:5173/mypage");
+
+    const totalCard = page.locator(
+      ".mypage-credit-card:not(.is-available):not(.is-locked)"
+    );
+
+    const availableCard = page.locator(
+      ".mypage-credit-card.is-available"
+    );
+
+    const lockedCard = page.locator(
+      ".mypage-credit-card.is-locked"
+    );
+
+    await expect(totalCard).toContainText("보유 크레딧");
+    await expect(totalCard).toContainText("500,000원");
+
+    await expect(availableCard).toContainText("사용 가능 크레딧");
+    await expect(availableCard).toContainText("375,000원");
+
+    await expect(lockedCard).toContainText("입찰 잠금 크레딧");
+    await expect(lockedCard).toContainText("125,000원");
+
+    await expect(
+      page.getByRole("img", {
+        name: "사용 가능 크레딧 75%, 입찰 잠금 크레딧 25%",
+      })
+    ).toBeVisible();
+
+    await expect(
+      page.locator(".mypage-credit-bar-available")
+    ).toHaveAttribute("style", /width:\s*75%/);
+
+    await expect(
+      page.locator(".mypage-credit-bar-locked")
+    ).toHaveAttribute("style", /width:\s*25%/);
+
+    await expect(
+      page.getByText("사용 가능 크레딧 (75%)", { exact: true })
+    ).toBeVisible();
+
+    await expect(
+      page.getByText("입찰 잠금 크레딧 (25%)", { exact: true })
+    ).toBeVisible();
+  });
+
+  test("잠금 크레딧이 없으면 사용 가능 비율을 100%로 표시한다", async ({
+    page,
+  }) => {
+    await mockCreditProfile(page, 500000, 500000);
+
+    await page.goto("http://localhost:5173/mypage");
+
+    await expect(
+      page.locator(".mypage-credit-card.is-available strong")
+    ).toHaveText("500,000원");
+
+    await expect(
+      page.locator(".mypage-credit-card.is-locked strong")
+    ).toHaveText("0원");
+
+    await expect(
+      page.getByRole("img", {
+        name: "사용 가능 크레딧 100%, 입찰 잠금 크레딧 0%",
+      })
+    ).toBeVisible();
+
+    await expect(
+      page.locator(".mypage-credit-bar-available")
+    ).toHaveAttribute("style", /width:\s*100%/);
+
+    await expect(
+      page.locator(".mypage-credit-bar-locked")
+    ).toHaveAttribute("style", /width:\s*0%/);
+  });
+
+  test("사용 가능 크레딧 정보가 없으면 잠금 크레딧을 임의로 계산하지 않는다", async ({
+    page,
+  }) => {
+    await mockCreditProfile(page, 500000);
+
+    await page.goto("http://localhost:5173/mypage");
+
+    await expect(
+      page.locator(".mypage-credit-card.is-available strong")
+    ).toHaveText("조회 불가");
+
+    await expect(
+      page.locator(".mypage-credit-card.is-locked strong")
+    ).toHaveText("조회 불가");
+
+    await expect(
+      page.getByText(
+        "사용 가능 크레딧 정보를 불러올 수 없습니다.",
+        { exact: true }
+      )
+    ).toBeVisible();
+
+    await expect(
+      page.locator(".mypage-credit-bar")
+    ).toHaveCount(0);
+  });
+
+  test("보유 크레딧이 0원이면 잘못된 비율 대신 안내 문구를 표시한다", async ({
+    page,
+  }) => {
+    await mockCreditProfile(page, 0, 0);
+
+    await page.goto("http://localhost:5173/mypage");
+
+    await expect(
+      page.locator(".mypage-credit-card strong")
+    ).toHaveText(["0원", "0원", "0원"]);
+
+    await expect(
+      page.getByText(
+        "현재 보유 중인 크레딧이 없습니다.",
+        { exact: true }
+      )
+    ).toBeVisible();
+
+    await expect(
+      page.locator(".mypage-credit-bar")
+    ).toHaveCount(0);
+  });
 });

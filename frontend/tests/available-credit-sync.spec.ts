@@ -227,10 +227,18 @@ test("다른 경매가 종료되면 사용 가능 크레딧이 갱신된다", as
 
   await page.routeWebSocket(/productId=test-product-1/, () => {});
 
-  let sendClosedEvent: (() => void) | undefined;
+  const lobbySockets = new Set<WebSocketRoute>();
 
   await page.routeWebSocket(/scope=lobby/, (ws) => {
-    sendClosedEvent = () => {
+    lobbySockets.add(ws);
+
+    ws.onClose(() => {
+      lobbySockets.delete(ws);
+    });
+  });
+
+  const sendClosedEvent = () => {
+    for (const ws of lobbySockets) {
       ws.send(
         JSON.stringify({
           event: "auction_closed",
@@ -238,16 +246,16 @@ test("다른 경매가 종료되면 사용 가능 크레딧이 갱신된다", as
           final_price: null,
         })
       );
-    };
-  });
+    }
+  };
 
   await page.goto(`http://localhost:5173/products/${PRODUCT_ID}`);
 
   await expect(page.getByText(/300,000원/)).toBeVisible();
-  await expect.poll(() => Boolean(sendClosedEvent)).toBe(true);
+  await expect.poll(() => lobbySockets.size).toBeGreaterThanOrEqual(2);
 
   credit.setAvailableCredit(500000);
-  sendClosedEvent!();
+  sendClosedEvent();
 
   await expect(page.getByText(/500,000원/)).toBeVisible();
   await expect(page.getByText("현재가: 120,000원")).toBeVisible();
