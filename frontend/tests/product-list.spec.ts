@@ -1,4 +1,9 @@
-﻿import { test, expect } from "@playwright/test";
+﻿import {
+  test,
+  expect,
+  type Page,
+  type WebSocketRoute,
+} from "@playwright/test";
 
 test("상품 목록 페이지가 정상적으로 표시된다", async ({ page }) => {
   await page.route("**/api/products", async (route) => {
@@ -391,4 +396,286 @@ test("경매 취소 이벤트가 발생하면 진행 중 목록에서 제거되�
   await expect(
     page.locator(".auction-status-badge.status-cancelled")
   ).toHaveText("경매 취소");
+});
+
+// ========================================
+// 상품 목록 정렬 기능 테스트 (#192)
+// ========================================
+
+async function mockSortableProducts(page: Page) {
+  const now = Date.now();
+  const hour = 60 * 60 * 1000;
+
+  const baseProduct = {
+    description: "상품 정렬 테스트",
+    startingPrice: 10000,
+    bidUnit: 10000,
+    sellerId: "seller-1",
+    sellerUsername: "test-seller",
+    status: "IN_PROGRESS",
+    startAt: new Date(now - hour).toISOString(),
+    winnerId: null,
+    imageUrl: null,
+  };
+
+  const products = [
+    {
+      ...baseProduct,
+      id: "sort-a",
+      title: "정렬 상품 A",
+      currentPrice: 50000,
+      createdAt: new Date(now - 4 * hour).toISOString(),
+      endAt: new Date(now + 2 * hour).toISOString(),
+    },
+    {
+      ...baseProduct,
+      id: "sort-b",
+      title: "정렬 상품 B",
+      currentPrice: 100000,
+      createdAt: new Date(now - 2 * hour).toISOString(),
+      endAt: new Date(now + 3 * hour).toISOString(),
+    },
+    {
+      ...baseProduct,
+      id: "sort-c",
+      title: "정렬 상품 C",
+      currentPrice: 80000,
+      createdAt: new Date(now - 3 * hour).toISOString(),
+      endAt: new Date(now + hour).toISOString(),
+    },
+  ];
+
+  const endedProducts = products.map((product, index) => ({
+    ...product,
+    status: "UNSOLD",
+    startAt: new Date(now - 48 * hour).toISOString(),
+    createdAt: new Date(now - (52 - index) * hour).toISOString(),
+    endAt: new Date(now - (3 - index) * hour).toISOString(),
+  }));
+
+  let requestCount = 0;
+
+  await page.route(
+    /\/api\/products(?:\?.*)?$/,
+    async (route) => {
+      requestCount += 1;
+
+      const url = new URL(route.request().url());
+      const ended = url.searchParams.get("status") === "ended";
+
+      await route.fulfill({
+        status: 200,
+        json: ended ? endedProducts : products,
+      });
+    }
+  );
+
+  let lobbySocket: WebSocketRoute | undefined;
+
+  await page.routeWebSocket(/scope=lobby/, (ws) => {
+    ws.onMessage(() => {});
+    lobbySocket = ws;
+  });
+
+  await page.goto("http://localhost:5173/");
+
+  const sortSelect = page.getByRole("combobox", {
+    name: "상품 정렬 기준",
+  });
+
+  const titles = page.locator(".product-grid .product-card h3");
+
+  await expect(titles).toHaveCount(3);
+  await expect(sortSelect).toBeEnabled();
+
+  await expect.poll(() => Boolean(lobbySocket)).toBe(true);
+
+  return {
+    sortSelect,
+    titles,
+    getRequestCount: () => requestCount,
+    sendEvent: (event: Record<string, unknown>) => {
+      lobbySocket!.send(JSON.stringify(event));
+    },
+    extendedEndAt: new Date(now + 4 * hour).toISOString(),
+  };
+}
+
+test("상품 목록은 기본적으로 최신 등록순으로 정렬된다", async ({ page }) => {
+  const { sortSelect, titles } = await mockSortableProducts(page);
+
+  await expect(sortSelect).toHaveValue("latest");
+
+  await expect(titles).toHaveText([
+    "정렬 상품 B",
+    "정렬 상품 C",
+    "정렬 상품 A",
+  ]);
+});
+
+test("상품 목록을 가격 낮은순과 높은순으로 정렬할 수 있다", async ({ page }) => {
+  const { sortSelect, titles, getRequestCount } =
+    await mockSortableProducts(page);
+
+  const initialRequestCount = getRequestCount();
+
+  await sortSelect.selectOption("price-asc");
+
+  await expect(titles).toHaveText([
+    "정렬 상품 A",
+    "정렬 상품 C",
+    "정렬 상품 B",
+  ]);
+
+  await sortSelect.selectOption("price-desc");
+
+  await expect(titles).toHaveText([
+    "정렬 상품 B",
+    "정렬 상품 C",
+    "정렬 상품 A",
+  ]);
+
+  expect(getRequestCount()).toBe(initialRequestCount);
+});
+
+test("진행 중과 종료 상품을 마감 시각 기준으로 정렬할 수 있다", async ({ page }) => {
+  const { sortSelect, titles } = await mockSortableProducts(page);
+
+  await sortSelect.selectOption("deadline");
+
+  await expect(titles).toHaveText([
+    "정렬 상품 C",
+    "정렬 상품 A",
+    "정렬 상품 B",
+  ]);
+
+  await page.getByRole("button", {
+    name: "종료",
+    exact: true,
+  }).click();
+
+  await expect(sortSelect).toBeEnabled();
+
+  await sortSelect.selectOption("end-latest");
+
+  await expect(titles).toHaveText([
+    "정렬 상품 C",
+    "정렬 상품 B",
+    "정렬 상품 A",
+  ]);
+});
+
+test("상품 목록 탭을 전환하면 정렬 기준과 옵션이 변경된다", async ({ page }) => {
+  const { sortSelect } = await mockSortableProducts(page);
+
+  await sortSelect.selectOption("deadline");
+
+  await page.getByRole("button", {
+    name: "종료",
+    exact: true,
+  }).click();
+
+  await expect(sortSelect).toBeEnabled();
+  await expect(sortSelect).toHaveValue("latest");
+
+  await expect(sortSelect.locator("option")).toHaveText([
+    "최신 등록순",
+    "마감일 최신순",
+    "가격 낮은순",
+    "가격 높은순",
+  ]);
+
+  await sortSelect.selectOption("price-desc");
+
+  await page.getByRole("button", {
+    name: "진행 중",
+    exact: true,
+  }).click();
+
+  await expect(sortSelect).toBeEnabled();
+  await expect(sortSelect).toHaveValue("latest");
+
+  await expect(sortSelect.locator("option")).toHaveText([
+    "최신 등록순",
+    "마감 임박순",
+    "가격 낮은순",
+    "가격 높은순",
+  ]);
+});
+
+test("실시간 입찰로 현재가가 변경되면 상품이 재정렬된다", async ({ page }) => {
+  const { sortSelect, titles, sendEvent } =
+    await mockSortableProducts(page);
+
+  await sortSelect.selectOption("price-asc");
+
+  await expect(titles).toHaveText([
+    "정렬 상품 A",
+    "정렬 상품 C",
+    "정렬 상품 B",
+  ]);
+
+  sendEvent({
+    event: "bid_placed",
+    product_id: "sort-a",
+    current_price: 120000,
+  });
+
+  await expect(titles).toHaveText([
+    "정렬 상품 C",
+    "정렬 상품 B",
+    "정렬 상품 A",
+  ]);
+});
+
+test("실시간 입찰 취소로 현재가가 복원되면 상품이 재정렬된다", async ({ page }) => {
+  const { sortSelect, titles, sendEvent } =
+    await mockSortableProducts(page);
+
+  await sortSelect.selectOption("price-asc");
+
+  await expect(titles).toHaveText([
+    "정렬 상품 A",
+    "정렬 상품 C",
+    "정렬 상품 B",
+  ]);
+
+  sendEvent({
+    event: "bid_cancelled",
+    product_id: "sort-b",
+    current_price: 30000,
+    top_bidder_id: "bidder-1",
+    cancelled_bid_ids: ["cancelled-bid-1"],
+  });
+
+  await expect(titles).toHaveText([
+    "정렬 상품 B",
+    "정렬 상품 A",
+    "정렬 상품 C",
+  ]);
+});
+
+test("실시간 경매 연장으로 마감 시각이 변경되면 상품이 재정렬된다", async ({ page }) => {
+  const { sortSelect, titles, sendEvent, extendedEndAt } =
+    await mockSortableProducts(page);
+
+  await sortSelect.selectOption("deadline");
+
+  await expect(titles).toHaveText([
+    "정렬 상품 C",
+    "정렬 상품 A",
+    "정렬 상품 B",
+  ]);
+
+  sendEvent({
+    event: "auction_extended",
+    product_id: "sort-c",
+    new_end_at: extendedEndAt,
+  });
+
+  await expect(titles).toHaveText([
+    "정렬 상품 A",
+    "정렬 상품 B",
+    "정렬 상품 C",
+  ]);
 });

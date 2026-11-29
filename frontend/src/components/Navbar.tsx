@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, NavLink, useNavigate } from "react-router-dom";
+import { BRAND } from "../config/brand";
 
 function hasValidToken() {
   const token = localStorage.getItem("accessToken");
@@ -80,29 +81,59 @@ function Navbar() {
   };
 
   return (
-    <nav className="navbar">
-      <Link to="/" className="navbar-logo">
-        실시간 경매
-      </Link>
+    <nav className="navbar" aria-label="주 메뉴">
+      <div className="navbar-inner">
+        <Link to="/" className="navbar-logo">
+          <img
+            src={BRAND.logo}
+            alt=""
+            className="navbar-brand-icon"
+          />
+          <span className="navbar-brand-text">
+            <strong>{BRAND.name}</strong>
+            <small>{BRAND.subtitle}</small>
+          </span>
+        </Link>
 
-      <div className="navbar-menu">
-        <Link to="/">상품 목록</Link>
-        <Link to="/products/new">상품 등록</Link>
-        <Link to="/mypage">마이페이지</Link>
+        <div className="navbar-menu">
+          <NavLink to="/" end>
+            상품 목록
+          </NavLink>
+          <NavLink to="/products/new">
+            상품 등록
+          </NavLink>
+          <NavLink to="/mypage">
+            마이페이지
+          </NavLink>
+        </div>
 
-        {isLoggedIn ? (
-          <>
-            {username && <span className="navbar-username">{username}님</span>}
-            <button type="button" onClick={handleLogout}>
-              로그아웃
-            </button>
-          </>
-        ) : (
-          <>
-            <Link to="/login">로그인</Link>
-            <Link to="/signup">회원가입</Link>
-          </>
-        )}
+        <div className="navbar-auth">
+          {isLoggedIn ? (
+            <>
+              {username && (
+                <span className="navbar-username">
+                  {username}님
+                </span>
+              )}
+              <button
+                type="button"
+                className="navbar-logout"
+                onClick={handleLogout}
+              >
+                로그아웃
+              </button>
+            </>
+          ) : (
+            <>
+              <NavLink to="/login" className="navbar-login" end>
+                로그인
+              </NavLink>
+              <NavLink to="/signup" className="navbar-signup" end>
+                회원가입
+              </NavLink>
+            </>
+          )}
+        </div>
       </div>
     </nav>
   );

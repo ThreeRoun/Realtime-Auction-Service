@@ -244,7 +244,7 @@ test("최고 입찰 취소 확인 창에서 거절하면 API 요청을 보내지
   expect(cancelRequestCount).toBe(0);
 
   await expect(cancelButton).toBeEnabled();
-  await expect(highestBid).toContainText("유효 입찰");
+  await expect(highestBid).toContainText("최고 입찰");
 
   await expect(
     page.locator(".bid-info")
@@ -403,7 +403,7 @@ for (const errorCase of cancelErrorCases) {
     ).toHaveCount(0);
 
     await expect(cancelButton).toBeEnabled();
-    await expect(highestBid).toContainText("유효 입찰");
+    await expect(highestBid).toContainText("최고 입찰");
 
     await expect(page.locator(".bid-info")).toContainText(
       "현재가: 150,000원"
