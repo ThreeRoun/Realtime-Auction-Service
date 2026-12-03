@@ -1,6 +1,6 @@
 # 🔎 triage-bot (장애 트리아지 봇)
 
-Alertmanager의 **critical 알람**을 webhook으로 받아, 분석 결과를 Discord에 게시하는 봇입니다.
+Alertmanager의 **critical 알람**과 **배포 워크플로 실패**를 받아, 분석 결과를 Discord에 게시하는 봇입니다.
 k3s 클러스터의 `monitoring` 네임스페이스에서 동작합니다 (`k8s/monitoring/triage-bot.yaml`).
 
 > 알람 수신 → 중복 제거 → 읽기 전용 상태 조회 → **Claude 분석** → Discord 게시.
@@ -91,17 +91,45 @@ Claude 분석이 없거나 실패해도 첫 확인은 메시지만 보고 할 �
 | `statefulset` 라벨이 있음 (DB) | 해당 StatefulSet의 Pod 상태 |
 | `service="node"` | 서버 디스크 사용률(`/`) |
 
+## 배포 실패 분석
+
+`baseline` 배포 워크플로(`.github/workflows/deploy-baseline.yml`)의 job이 실패하면 실패 정보를 받아 같은 방식으로 분석합니다
+(`triage_bot/deploy.py`, Runbook: [DeployFailed](../../docs/runbooks/DeployFailed.md)).
+
+```text
+deploy job 실패
+  ├─ Collect failure context   롤백 "전"에 Pod 상태, Warning 이벤트, Ready가 아닌 Pod의 describe/로그 수집
+  │                            → monitoring 네임스페이스 Secret(deploy-failure-<run>-<attempt>)에 잠시 보관
+  └─ Roll back (기존)          결과(success/failure/no_previous_images)를 job output으로
+deploy-monitoring (기존)       봇이 새 이미지로 재시작됨
+report-failure (어느 job이든 실패 시, self-hosted)   scripts/deploy-failure/report.py
+  1) GitHub API: 실패한 job/step + 로그 발췌(첫 ##[error] 앞 50줄)
+  2) 보관한 클러스터 상태를 읽고 Secret 삭제
+  3) kubectl exec로 봇 Pod 안의 localhost:8080/deploy-failures 에 POST
+  4) 봇에 못 보내거나 분석이 건너뛰어지면(일일 상한 등) 분석 없이 Discord에 직접 알림
+triage-bot  → Claude 분석(로그 발췌 + 롤백 전 상태 + 조회 도구) → Discord "🚨 배포 실패: <SHA> <커밋 제목>"
+```
+
+- **왜 봇으로 보내나**: Anthropic API 키를 CI에 두지 않고, 롤백으로 Pod가 사라진 뒤에도 Loki 로그/이벤트를 조회 도구로 볼 수 있기 때문입니다.
+  kubectl exec로 Pod 내부 localhost에 보내므로 NetworkPolicy를 넓히지 않습니다.
+- **왜 아티팩트가 아니라 Secret에 보관하나**: Pod 로그가 들어가므로, 저장소를 읽을 수 있는 누구나 받을 수 있는 GitHub 아티팩트에 올리지 않습니다.
+- **중복 제거**: 같은 실행(run + attempt)은 한 번만 분석하고, Re-run은 다시 분석합니다. 알람과 일일 상한(`DAILY_LIMIT`)을 공유합니다.
+- **메시지**: 판단 / 추정 원인 / 근거 / 권장 조치(DeployFailed Runbook의 조치 중에서만) / 사람이 확인할 것 + 커밋, 실패 step, 롤백 결과, 실행 로그 링크.
+  분석이 꺼져 있거나 실패하면 로그 끝부분과 롤백 전 Pod 상태를 붙여 게시합니다.
+- 커밋 제목, 로그, 클러스터 상태는 신뢰할 수 없는 데이터로 다룹니다 (마스킹, 지시문 무시, 멘션 차단, 링크용 값은 형식 검사).
+
 ## 엔드포인트
 
 | 경로 | 용도 |
 | --- | --- |
 | `POST /alerts` | Alertmanager webhook (version 4 형식) |
+| `POST /deploy-failures` | 배포 워크플로 실패 보고 (위 "배포 실패 분석", 형식은 `triage_bot/deploy.py` 맨 위) |
 | `GET /healthz` | liveness/readiness |
 | `GET /metrics` | Prometheus 지표 (아래) |
 
 | 지표 | 설명 |
 | --- | --- |
-| `triage_bot_webhooks_received_total` | webhook 수신 횟수 |
+| `triage_bot_webhooks_received_total` | webhook 수신 횟수 (배포 실패 보고 포함) |
 | `triage_bot_jobs_total{result}` | `posted`, `failed`, `skipped_cooldown`, `skipped_daily_limit`, `skipped_no_target`, `dropped_queue_full` |
 | `triage_bot_claude_analyses_total{status}` | `ok`, `failed`, `disabled`(API 키 없음) |
 | `triage_bot_claude_tokens_total{type}` | `input`, `output`, `cache_creation_input`, `cache_read_input` |
@@ -139,6 +167,7 @@ Python 3.12. 의존성은 Claude 분석용 `anthropic` SDK 하나입니다 (`req
 # 단위 테스트 (CI: ci-baseline.yml의 triage-bot-test)
 pip install -r monitoring/triage-bot/requirements.txt
 python -m unittest discover -s monitoring/triage-bot/tests -v
+python -m unittest discover -s scripts/deploy-failure -v      # 배포 실패 보고 스크립트
 
 # 로컬 실행 (Discord에 보내지 않고 로그로 출력, k8s 조회는 클러스터 밖이라 "오류"로 표시됨)
 # ANTHROPIC_API_KEY_FILE을 지정하지 않으면 Claude 분석 없이 동작한다 (지정하면 실제 API 호출 - 비용 발생)
@@ -152,6 +181,20 @@ curl -s -XPOST localhost:8080/alerts -H 'Content-Type: application/json' -d '{
     "labels": {"alertname": "AuctionEngineDown", "severity": "critical"},
     "annotations": {"summary": "테스트", "runbook_url": "https://example.com/runbook"},
     "startsAt": "2026-11-16T03:00:00Z"}]}'
+
+# 테스트 배포 실패 보고
+curl -s -XPOST localhost:8080/deploy-failures -H 'Content-Type: application/json' -d '{
+  "repository": "ThreeRoun/Realtime-Auction-Service", "run_id": "1", "run_attempt": "1",
+  "sha": "0123456789abcdef0123456789abcdef01234567", "commit_title": "테스트", "rollback": "success",
+  "jobs": [{"name": "deploy", "result": "failure", "failed_steps": ["Wait for rollout"],
+    "log_excerpt": "##[error]timed out waiting for the condition"}]}'
+```
+
+서버에서 실제 Discord 게시까지 확인하려면 (분석 1회 비용 발생), 위 JSON을 파일로 만들어 봇 Pod 안으로 보냅니다
+(report.py와 같은 경로):
+
+```bash
+kubectl -n monitoring exec -i deploy/triage-bot -- python -c "import sys,urllib.request as u;print(u.urlopen(u.Request('http://127.0.0.1:8080/deploy-failures',data=sys.stdin.buffer.read(),headers={'Content-Type':'application/json'})).read().decode())" < deploy-failure.json
 ```
 
 ## 서버 설정

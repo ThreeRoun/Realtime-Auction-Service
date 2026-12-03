@@ -1,6 +1,7 @@
 """HTTP 서버와 작업 처리.
 
     POST /alerts   Alertmanager webhook 수신 → 바로 200 응답 후 큐에 넣는다 (Alertmanager를 기다리게 하지 않음)
+    POST /deploy-failures  배포 워크플로 실패 보고 (deploy.py) → 같은 큐에 넣는다
     GET  /healthz  liveness/readiness
     GET  /metrics  Prometheus 지표
 
@@ -16,7 +17,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import dedup
+from . import dedup, deploy
 from .alerts import Job, PayloadError, parse_payload
 from .analyzer import analyze
 from .claude import ClaudeAnalyst
@@ -66,7 +67,14 @@ class TriageBot:
         job = parse_payload(payload, self.config.target_severities)
         if job is None:
             return self._record(None, "skipped_no_target")
+        return self._enqueue(job)
 
+    def receive_deploy_failure(self, payload: object) -> str:
+        """배포 실패 보고 한 건. 알람과 같은 중복 제거/일일 상한/큐를 쓴다."""
+        self.metrics.webhook_received()
+        return self._enqueue(deploy.parse_payload(payload))
+
+    def _enqueue(self, job: Job | deploy.DeployJob) -> str:
         decision = self.gate.check(job, datetime.now(timezone.utc))
         if decision != dedup.ACCEPT:
             return self._record(job, decision)
@@ -77,7 +85,7 @@ class TriageBot:
         log.info("작업 등록", extra={"fields": {"job": job.job_id, "alert": job.title}})
         return "queued"
 
-    def _record(self, job: Job | None, result: str, level: int = logging.INFO) -> str:
+    def _record(self, job: Job | deploy.DeployJob | None, result: str, level: int = logging.INFO) -> str:
         self.metrics.job_result(result)
         fields = {"result": result}
         if job:
@@ -86,13 +94,18 @@ class TriageBot:
         return result
 
     # --- 처리 ---
-    def process(self, job: Job) -> str:
+    def process(self, job: Job | deploy.DeployJob) -> str:
         started = time.monotonic()
         fields = {"job": job.job_id, "alert": job.title}
         try:
-            analysis = analyze(job, self.toolbox, self.analyst)
-            self._record_analysis(analysis, fields)
-            message = build_message(job, analysis)
+            if isinstance(job, deploy.DeployJob):
+                analysis = deploy.analyze(job, self.toolbox, self.analyst)
+                self._record_analysis(analysis, fields)
+                message = deploy.build_message(job, analysis)
+            else:
+                analysis = analyze(job, self.toolbox, self.analyst)
+                self._record_analysis(analysis, fields)
+                message = build_message(job, analysis)
             if self.config.dry_run:
                 log.info("dry-run: Discord 게시 생략", extra={"fields": {**fields, "message": message}})
             else:
@@ -146,7 +159,9 @@ def make_handler(bot: TriageBot) -> type[BaseHTTPRequestHandler]:
                 self._send(404, b"not found\n", "text/plain")
 
         def do_POST(self) -> None:
-            if self.path != "/alerts":
+            receivers = {"/alerts": bot.receive, "/deploy-failures": bot.receive_deploy_failure}
+            receive = receivers.get(self.path)
+            if receive is None:
                 self._send(404, b"not found\n", "text/plain")
                 return
             length = int(self.headers.get("Content-Length") or 0)
@@ -154,9 +169,9 @@ def make_handler(bot: TriageBot) -> type[BaseHTTPRequestHandler]:
                 self._send(413 if length > MAX_BODY_BYTES else 400, b"bad request\n", "text/plain")
                 return
             try:
-                result = bot.receive(json.loads(self.rfile.read(length)))
+                result = receive(json.loads(self.rfile.read(length)))
             except (json.JSONDecodeError, PayloadError) as exc:
-                log.warning("잘못된 webhook 요청", extra={"fields": {"reason": str(exc)}})
+                log.warning("잘못된 webhook 요청", extra={"fields": {"path": self.path, "reason": str(exc)}})
                 self._send(400, b"bad request\n", "text/plain")
                 return
             self._send(200, json.dumps({"result": result}).encode(), "application/json")
