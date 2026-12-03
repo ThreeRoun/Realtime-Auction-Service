@@ -65,7 +65,7 @@ k8s 환경에서만 동작합니다 - [k8s/README.md](../k8s/README.md#알람) �
 | `AuctionEngineHigh5xxRate` | critical | 전체 API 5xx 비율 > 5% (2분, 최소 0.2 req/s) |
 | `BidEndpoint5xxRate` | critical | `POST /api/bids` 5xx 비율 > 2% (1분, 최소 0.1 req/s) - 4xx(정상 거절)는 제외 |
 | `DbConnectionAcquireTimeout` | critical | 최근 5분 내 HikariCP 커넥션 획득 타임아웃 발생 |
-| `BidEndpointLatencyHigh` | warning | 입찰 API p99 > 500ms (3분) |
+| `BidEndpointLatencyHigh` | warning | 입찰 API p99 > 500ms (3분, 최소 0.33 req/s = 5분 100건) |
 | `ApiLatencyHigh` | warning | 엔드포인트별 p99 > 1s (5분) |
 | `DbConnectionPoolSaturated` | warning | 풀 사용률 ≥ 90% + 대기 스레드 존재 (2분) |
 | `JvmOldGenAfterGcHigh` | warning | GC 후 Old Gen 사용률 > 90% (5분) - 메모리 누수 신호 |
