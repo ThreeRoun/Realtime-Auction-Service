@@ -122,6 +122,79 @@ tests:
         alertname: BidEndpoint5xxRate
         exp_alerts: []
 
+  # 입찰 API p99 지연 - 버킷 경계(le)는 Micrometer 기본 히스토그램 값을 그대로 쓴다
+  # (0.447초 / 0.537초 / 0.626초 구간이 기준 0.5초 근처).
+
+  # 트래픽이 적을 때(분당 10건 = 5분 50건) 느린 요청 1건(0.55초)만 섞인 경우 → 알람 없음.
+  # 최소 요청량 조건이 없으면 이 1건이 p99를 결정해 p99 ≈ 0.55초가 되고, 5분 창에 계속 남아
+  # for(3m)를 채워 알람이 뜬다 - 실제로 간헐적으로 울리던 상황을 재현한 케이스.
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_bucket{application="auction-engine", method="POST", uri="/api/bids", status="201", le="0.447392426"}'
+        values: "0+10x15"
+      - series: 'http_server_requests_seconds_bucket{application="auction-engine", method="POST", uri="/api/bids", status="201", le="0.536870911"}'
+        values: "0+10x15"
+      - series: 'http_server_requests_seconds_bucket{application="auction-engine", method="POST", uri="/api/bids", status="201", le="0.626349396"}'
+        values: "0 10 21+10x13"
+      - series: 'http_server_requests_seconds_bucket{application="auction-engine", method="POST", uri="/api/bids", status="201", le="+Inf"}'
+        values: "0 10 21+10x13"
+      - series: 'http_server_requests_seconds_count{application="auction-engine", method="POST", uri="/api/bids", status="201"}'
+        values: "0 10 21+10x13"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: BidEndpointLatencyHigh
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: BidEndpointLatencyHigh
+        exp_alerts: []
+
+  # 트래픽이 충분하고(분당 30건 = 5분 150건) 느린 요청이 1건뿐인 경우 → 알람 없음.
+  # 1건은 상위 1%(1.5건)보다 작아서 p99가 기준 아래에 머문다.
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_bucket{application="auction-engine", method="POST", uri="/api/bids", status="201", le="0.447392426"}'
+        values: "0+30x15"
+      - series: 'http_server_requests_seconds_bucket{application="auction-engine", method="POST", uri="/api/bids", status="201", le="0.536870911"}'
+        values: "0+30x15"
+      - series: 'http_server_requests_seconds_bucket{application="auction-engine", method="POST", uri="/api/bids", status="201", le="0.626349396"}'
+        values: "0 30 61+30x13"
+      - series: 'http_server_requests_seconds_bucket{application="auction-engine", method="POST", uri="/api/bids", status="201", le="+Inf"}'
+        values: "0 30 61+30x13"
+      - series: 'http_server_requests_seconds_count{application="auction-engine", method="POST", uri="/api/bids", status="201"}'
+        values: "0 30 61+30x13"
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: BidEndpointLatencyHigh
+        exp_alerts: []
+
+  # 트래픽이 충분하고(분당 60건 = 1 req/s) 요청의 10%가 0.5초를 넘는 실제 지연 → 3분 지속 후 발생
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_bucket{application="auction-engine", method="POST", uri="/api/bids", status="201", le="0.447392426"}'
+        values: "0+54x15"
+      - series: 'http_server_requests_seconds_bucket{application="auction-engine", method="POST", uri="/api/bids", status="201", le="0.536870911"}'
+        values: "0+54x15"
+      - series: 'http_server_requests_seconds_bucket{application="auction-engine", method="POST", uri="/api/bids", status="201", le="0.626349396"}'
+        values: "0+60x15"
+      - series: 'http_server_requests_seconds_bucket{application="auction-engine", method="POST", uri="/api/bids", status="201", le="+Inf"}'
+        values: "0+60x15"
+      - series: 'http_server_requests_seconds_count{application="auction-engine", method="POST", uri="/api/bids", status="201"}'
+        values: "0+60x15"
+    alert_rule_test:
+      # 1분부터 조건이 참 → for(3m)가 차기 전에는 pending
+      - eval_time: 3m
+        alertname: BidEndpointLatencyHigh
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: BidEndpointLatencyHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: auction-engine
+            exp_annotations:
+              summary: "입찰 API p99 지연 617.4ms (기준 500ms)"
+              description: "마감 직전 입찰이 몰리면 지연이 곧 입찰 실패로 이어진다. 락 대기, 커넥션 풀 대기 여부를 확인한다."
+
   # DB 커넥션 획득 타임아웃: 1건이라도 생기면 발생
   - interval: 1m
     input_series:
