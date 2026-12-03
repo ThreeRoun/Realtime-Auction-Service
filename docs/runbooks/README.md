@@ -21,6 +21,14 @@
 
 warning 알람은 알람 메시지의 description을 우선 참고합니다 (Runbook은 critical부터 작성).
 
+## 목록 (배포)
+
+알람 규칙이 아니라 배포 워크플로가 실패하면 트리아지 봇에 직접 보고합니다 ([triage-bot README](../../monitoring/triage-bot/README.md#배포-실패-분석)).
+
+| 이름 | 의미 |
+| --- | --- |
+| [DeployFailed](DeployFailed.md) | baseline 배포 워크플로(빌드, 앱 배포, 모니터링 배포)의 job 실패 |
+
 ## 작성 형식
 
 새 Runbook은 아래 형식을 지킵니다. 트리아지 봇이 이 구조를 기준으로 읽습니다.
