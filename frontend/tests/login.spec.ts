@@ -1,5 +1,9 @@
 ﻿import { test, expect } from "@playwright/test";
 
+// 로그인 응답의 토큰 만료 시각 (엔진처럼 시간대 표시 없는 한국 시각).
+// Navbar는 만료 시각이 지난 토큰을 지우므로, 고정 날짜를 쓰면 그 날짜가 지나는 순간 테스트가 깨진다 → 먼 미래로 둔다.
+const EXPIRES_AT = "2099-01-01T00:00:00";
+
 test("로그인 성공 시 인증 정보를 저장하고 메인 페이지로 이동한다", async ({ page }) => {
   await page.route("**/api/login", async (route) => {
     const request = route.request();
@@ -15,7 +19,7 @@ test("로그인 성공 시 인증 정보를 저장하고 메인 페이지로 이
       contentType: "application/json",
       body: JSON.stringify({
         accessToken: "test-access-token",
-        expiresAt: "2026-12-01T00:00:00",
+        expiresAt: EXPIRES_AT,
       }),
     });
   });
@@ -47,7 +51,7 @@ test("로그인 성공 시 인증 정보를 저장하고 메인 페이지로 이
     .toEqual({
       accessToken: "test-access-token",
       username: "test-user",
-      expiresAt: "2026-12-01T00:00:00",
+      expiresAt: EXPIRES_AT,
     });
 });
 
@@ -58,7 +62,7 @@ test("로그인 후 상품 목록을 조회할 수 있다", async ({ page }) => 
       contentType: "application/json",
       body: JSON.stringify({
         accessToken: "test-access-token",
-        expiresAt: "2026-12-01T00:00:00",
+        expiresAt: EXPIRES_AT,
       }),
     });
   });
