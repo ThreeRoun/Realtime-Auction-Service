@@ -3,6 +3,10 @@ import { Link } from "react-router-dom";
 import { createProduct, uploadProductImage } from "../api/products";
 
 function ProductCreate() {
+  const [isLoggedIn, setIsLoggedIn] = useState(
+    () => Boolean(localStorage.getItem("accessToken"))
+  );
+
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [startingPrice, setStartingPrice] = useState("");
@@ -20,6 +24,22 @@ function ProductCreate() {
   );
 
   const imageInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const syncAuth = () => {
+      setIsLoggedIn(
+        Boolean(localStorage.getItem("accessToken"))
+      );
+    };
+
+    window.addEventListener("auth-change", syncAuth);
+    window.addEventListener("storage", syncAuth);
+
+    return () => {
+      window.removeEventListener("auth-change", syncAuth);
+      window.removeEventListener("storage", syncAuth);
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -79,6 +99,11 @@ function ProductCreate() {
   ) => {
     event.preventDefault();
 
+    if (!localStorage.getItem("accessToken")) {
+      setIsLoggedIn(false);
+      return;
+    }
+
     if (isSubmitting || createdProductId !== null) {
       return;
     }
@@ -124,7 +149,7 @@ function ProductCreate() {
   };
 
   const isFormDisabled =
-    isSubmitting || createdProductId !== null;
+    !isLoggedIn || isSubmitting || createdProductId !== null;
 
   return (
     <main className="page-container product-create-page">
@@ -132,6 +157,12 @@ function ProductCreate() {
         <h1>상품 등록</h1>
         <p>경매에 등록할 상품 정보와 경매 조건을 입력해 주세요.</p>
       </section>
+
+      {!isLoggedIn && (
+        <p className="mypage-error" role="alert">
+          로그인이 필요합니다.
+        </p>
+      )}
 
       <form
         className="create-form product-create-form"
@@ -420,7 +451,7 @@ function ProductCreate() {
             <button
               type="submit"
               className="create-submit"
-              disabled={isSubmitting}
+              disabled={isFormDisabled}
             >
               {isSubmitting ? "등록 중..." : "상품 등록"}
             </button>
