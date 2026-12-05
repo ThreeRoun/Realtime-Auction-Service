@@ -97,4 +97,4 @@
 | **인프라 (D)** | Docker, Docker Compose, Kubernetes(k3s) + Kustomize, SeaweedFS(S3 호환 이미지 저장소) |
 | **CI/CD** | GitHub Actions, GHCR, Playwright(E2E), Checkstyle, ESLint, markdownlint |
 | **관측·알람** | Prometheus, Alertmanager, Grafana, Loki, Tempo, Grafana Alloy, OpenTelemetry, node-exporter, kube-state-metrics |
-| **AI 운영 도구** | Python, Claude API (알람 triage-bot → Discord) |
+| **AI 운영 도구** | Python, Claude API (알람 triage-bot → Discord, monitoring/ai-monitor(Prometheus·Loki 이상 징후 → Claude 판단 → GitHub 이슈)) |
