@@ -70,6 +70,21 @@ SQL
 
 `wait_event_type = Lock`인 행이 많고, 맨 위(가장 오래된 트랜잭션)가 수십 초 이상 열려 있으면 그 트랜잭션이 락을 붙잡고 있는 것이다.
 
+### C6. 실패하거나 느린 입찰 요청의 트레이스 `[도구: search_traces]` `[도구: get_trace]`
+
+입찰 요청 하나에서 시간이 어디서 걸렸는지 본다 (락 대기 / DB / Redis 발행). C4 로그 줄 끝의 `trace_id`를
+`get_trace`로 열거나, 알람 시간대의 실패/느린 입찰 트레이스를 검색한다.
+
+```traceql
+{resource.service.name="auction-engine" && span.http.route="/api/bids" && (status=error || duration > 1s)}
+```
+
+| 트레이스에 보이는 것 | 의미 | 다음 |
+| --- | --- | --- |
+| `SELECT ... FOR UPDATE` 등 DB 구간이 대부분을 차지 | 락 경합 / 커넥션 대기 | 조치 B |
+| `redis publish auction_events` 구간이 에러이거나 1초 이상 | 입찰은 저장됐지만 이벤트 발행 실패 | 조치 C |
+| 하위 구간은 짧은데 HTTP 구간이 에러 | 코드 예외 (에러 span의 예외 메시지 참고) | C3 확인 후 조치 A 또는 D |
+
 ## 조치
 
 ### A. 직전 배포로 인한 장애 → 이전 버전으로 롤백

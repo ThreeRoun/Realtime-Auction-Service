@@ -62,7 +62,9 @@ Runbook의 `[도구: ...]` 표시와 같은 이름입니다. Claude가 이 도�
 | 도구 | 하는 일 | 제한 |
 | --- | --- | --- |
 | `query_prometheus` | PromQL 범위 조회 → 시계열별 최근값/최소/최대/추이 | 최대 180분, 시계열 15개 |
-| `query_loki` | LogQL 조회 (최신순). JSON 로그는 level, message, 예외 첫 줄, 마지막 `Caused by:`(근본 원인)로 줄임. relay 로그는 `[event]`와 `err`/`reason`도 표시. 지표 쿼리도 가능 | `namespace="auction"` 또는 `"monitoring"` 조건 필수, 최대 100줄 |
+| `query_loki` | LogQL 조회 (최신순). JSON 로그는 level, message, 예외 첫 줄, 마지막 `Caused by:`(근본 원인)로 줄임. relay 로그는 `[event]`와 `err`/`reason`도 표시. `trace_id`가 있으면 줄 끝에 남김. 지표 쿼리도 가능 | `namespace="auction"` 또는 `"monitoring"` 조건 필수, 최대 100줄 |
+| `search_traces` | TraceQL로 Tempo 트레이스 검색 (최신순) → trace_id, 루트 요청, 전체 소요 시간, 조건에 맞은 span | 최대 180분, 트레이스 20개 |
+| `get_trace` | trace_id 하나의 구간 트리 → 서비스, 구간별 소요 시간, HTTP/DB 주요 속성, 에러 구간과 예외 | span 60개 (에러 span은 모두) |
 | `k8s_status` | `pods` / `events` / `deployments` / `statefulsets` 상태 요약 | `auction`, `monitoring` 네임스페이스만 |
 | `rollout_history` | Deployment의 배포 이력 (ReplicaSet별 이미지 SHA, 생성 시각) | 최근 10개 |
 | `get_runbook` | 이미지에 함께 넣은 `docs/runbooks/<알람명>.md` | |
@@ -71,6 +73,10 @@ Runbook의 `[도구: ...]` 표시와 같은 이름입니다. Claude가 이 도�
 - 실패하면 `오류: ...` 문자열을 돌려줍니다 (Claude가 읽고 쿼리를 고칠 수 있게).
 - k8s 권한(`triage-bot-read` Role)은 두 네임스페이스의 pods, events, deployments, replicasets, statefulsets **get/list만** 있습니다.
   로그(`pods/log`), `exec`, `secrets`, 쓰기 권한은 없습니다.
+- 알람에는 `trace_id`가 없으므로 트레이스는 두 가지 방법으로 찾습니다 (이슈 #159).
+  `search_traces`로 알람 시간대의 에러/느린 트레이스를 찾거나, `query_loki` 결과 줄 끝의 `trace_id`를 `get_trace`로 엽니다.
+  반대로 트레이스의 로그는 `query_loki`에서 `{namespace="auction"} |= "<trace_id>"`로 찾습니다.
+  지금은 엔진만 계측되어 있어 relay 구간은 트레이스에 없을 수 있습니다.
 
 서버에서 봇과 같은 권한으로 도구를 직접 실행해 볼 수 있습니다:
 
@@ -78,6 +84,8 @@ Runbook의 `[도구: ...]` 표시와 같은 이름입니다. Claude가 이 도�
 kubectl -n monitoring exec deploy/triage-bot -- python -m triage_bot.tools list
 kubectl -n monitoring exec deploy/triage-bot -- python -m triage_bot.tools k8s_status '{"namespace":"auction","kind":"pods"}'
 kubectl -n monitoring exec deploy/triage-bot -- python -m triage_bot.tools rollout_history '{"namespace":"auction","deployment":"auction-engine"}'
+kubectl -n monitoring exec deploy/triage-bot -- python -m triage_bot.tools search_traces '{"traceql":"{resource.service.name=\"auction-engine\" && status=error}","minutes":60}'
+kubectl -n monitoring exec deploy/triage-bot -- python -m triage_bot.tools get_trace '{"trace_id":"<32자 trace_id>"}'
 ```
 
 ### 메시지에 붙는 현재 상태
@@ -149,6 +157,7 @@ triage-bot  → Claude 분석(로그 발췌 + 롤백 전 상태 + 조회 도구)
 | `PORT` | `8080` | |
 | `PROMETHEUS_URL` | `http://prometheus:9090` | 조회 도구 대상 |
 | `LOKI_URL` | `http://loki:3100` | 조회 도구 대상 |
+| `TEMPO_URL` | `http://tempo:3200` | 조회 도구 대상 (트레이스) |
 | `RUNBOOK_DIR` | `/app/runbooks` | 이미지에 넣은 Runbook 위치 |
 | `ANTHROPIC_API_KEY_FILE` | `/etc/triage-bot/anthropic/api-key` | API 키가 든 파일. 없거나 비어 있으면 Claude 분석을 끈다 |
 | `CLAUDE_MODEL` | `claude-opus-5-5` | |

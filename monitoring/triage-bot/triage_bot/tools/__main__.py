@@ -2,6 +2,7 @@
 
     kubectl -n monitoring exec deploy/triage-bot -- python -m triage_bot.tools list
     kubectl -n monitoring exec deploy/triage-bot -- python -m triage_bot.tools k8s_status '{"namespace":"auction","kind":"pods"}'
+    kubectl -n monitoring exec deploy/triage-bot -- python -m triage_bot.tools search_traces '{"traceql":"{status=error}"}'
 """
 import json
 import sys
@@ -12,7 +13,8 @@ from . import Toolbox
 
 def main(argv: list[str]) -> int:
     config = Config.from_env()
-    toolbox = Toolbox(config.prometheus_url, config.loki_url, config.runbook_dir)
+    toolbox = Toolbox(config.prometheus_url, config.loki_url, config.runbook_dir,
+                      tempo_url=config.tempo_url)
     if len(argv) < 1 or argv[0] == "list":
         for definition in toolbox.definitions():
             print(f"{definition['name']}: {json.dumps(definition['input_schema']['properties'], ensure_ascii=False)}")

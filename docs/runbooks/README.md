@@ -57,6 +57,8 @@ service: <service 라벨>
 | `[도구: query_loki]` | LogQL 조회 | 에러 로그 |
 | `[도구: k8s_status]` | Pod/이벤트/Deployment/StatefulSet 상태 조회 (읽기 전용) | Pod 재시작, 종료 사유 |
 | `[도구: rollout_history]` | Deployment의 ReplicaSet별 이미지 태그(커밋 SHA)와 생성 시각 | 최근 배포 여부 |
+| `[도구: search_traces]` | TraceQL로 트레이스 검색 (Tempo) | 알람 시간대의 에러/느린 요청 |
+| `[도구: get_trace]` | trace_id 하나의 구간 트리와 구간별 소요 시간, 에러 구간 | 요청이 어느 구간에서 실패/지연됐는지 |
 | `[사람]` | 서버 셸이나 DB 접속이 필요해 사람만 확인 가능 | `df`, `psql` |
 
 봇 도구는 모두 **읽기 전용**입니다. 조치(롤백, 재시작, 삭제 등)는 항상 사람이 실행합니다.
@@ -65,7 +67,10 @@ service: <service 라벨>
 
 - 네임스페이스: 앱 `auction`, 모니터링 `monitoring`
 - 엔진 로그는 JSON(logstash 형식)입니다: `{namespace="auction", service="auction-engine"} | json | level="ERROR"`
-  - 주요 필드: `level`, `message`, `logger_name`, `stack_trace`
+  - 주요 필드: `level`, `message`, `logger_name`, `stack_trace`, `trace_id`(요청 처리 중인 로그)
+- 트레이스는 Tempo에 7일 보관합니다. `resource.service.name`은 Loki의 `service` 라벨과 같습니다
+  - 로그 → 트레이스: 로그의 `trace_id`를 `get_trace`로 연다
+  - 트레이스 → 로그: `{namespace="auction"} |= "<trace_id>"`
 - 이미지 태그 = 배포된 커밋 SHA (`ghcr.io/threeroun/<앱>:<SHA>`)
 - 명령은 서버에서 kubeconfig가 설정된 계정으로 실행합니다 ([k8s/README.md](../../k8s/README.md))
 

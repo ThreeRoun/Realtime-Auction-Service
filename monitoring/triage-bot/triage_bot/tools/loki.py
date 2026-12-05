@@ -2,6 +2,7 @@
 
 - auction / monitoring 네임스페이스만 조회할 수 있다 (쿼리에 namespace 조건 필수).
 - JSON 로그(엔진, 봇)는 level / message / 예외 첫 줄만 뽑아 줄인다.
+- trace_id가 있는 줄은 끝에 trace_id=...를 남긴다 (get_trace로 그 요청의 트레이스를 연다).
 """
 import json
 import re
@@ -16,6 +17,9 @@ MAX_QUERY_LENGTH = 1000
 MAX_MINUTES = 180
 MAX_LINES = 100
 LINE_LIMIT = 400   # 메시지 + 예외 첫 줄(120자) + 근본 원인(150자)이 들어가게
+TRACE_ID_LENGTH = 32
+_TRACE_ID = re.compile(r"^[0-9a-fA-F]{32}$")
+_TRACE_TAIL = re.compile(r" trace_id=[0-9a-f]{32}$")
 _NAMESPACE = re.compile(r'namespace\s*(=|=~)\s*"(auction|monitoring|auction\|monitoring|monitoring\|auction)"')
 
 
@@ -51,6 +55,11 @@ def _compact(line: str) -> str:
     reason = entry.get("reason")
     if isinstance(reason, str) and reason:
         text += f" | reason={_clip(reason, 100)}"
+    # trace_id(OTel 에이전트/SDK가 요청 처리 중인 로그에 넣는다)는 get_trace로 요청 경로를 여는 열쇠라
+    # 줄을 자를 때도 잘리지 않게 맨 뒤에 따로 붙인다
+    trace_id = entry.get("trace_id") or entry.get("traceId") or entry.get("trace.id")
+    if isinstance(trace_id, str) and _TRACE_ID.match(trace_id):
+        return f"{_clip(text, LINE_LIMIT)} trace_id={trace_id.lower()}"
     return text
 
 
@@ -94,9 +103,16 @@ def query(base_url: str, logql: str, minutes: int = 30, limit: int = 50) -> str:
     if not entries:
         return header + "\n(로그 없음)"
     lines = [header]
+    traced = False
     for ts, source, line in entries:
         text = _compact(line)
-        if len(text) > LINE_LIMIT:
-            text = text[:LINE_LIMIT] + "…"
+        # trace_id 꼬리는 _compact가 본문을 미리 잘라 두었으므로 그 길이만큼 더 허용한다
+        has_trace = bool(_TRACE_TAIL.search(text))
+        traced = traced or has_trace
+        limit = LINE_LIMIT + (len(" trace_id=") + TRACE_ID_LENGTH + 1 if has_trace else 0)
+        if len(text) > limit:
+            text = text[:limit] + "…"
         lines.append(f"{kst(ts / 1e9, with_date=False)} [{source}] {text}")
+    if traced:
+        lines.append("(trace_id가 있는 줄은 get_trace로 그 요청의 구간별 소요 시간과 실패 구간을 볼 수 있다)")
     return "\n".join(lines)

@@ -30,13 +30,15 @@ ENVIRONMENT = """## 환경
   경매 마감 스케줄러는 ShedLock으로 한 Pod에서만 실행), auction-db(PostgreSQL StatefulSet, 백업 없음),
   auction-s3(상품 이미지 오브젝트 스토리지, 엔진 Pod들이 공유), auction-redis, realtime-relay, frontend.
   엔진 Pod가 2개이므로 한 Pod만 문제인지 둘 다 문제인지 구분한다 (한쪽만이면 서비스는 부분적으로 유지된다).
-- 모니터링은 monitoring 네임스페이스(Prometheus, Loki, Alertmanager, Grafana)에 있다.
+- 모니터링은 monitoring 네임스페이스(Prometheus, Loki, Tempo, Alertmanager, Grafana)에 있다.
 - 서비스 연결: auction-engine → auction-redis(auction_events 채널로 입찰/연장/종료 이벤트 발행) → realtime-relay(구독)
   → 브라우저(WebSocket). 그래서 Redis가 멈추면 엔진과 relay 양쪽에 에러가 난다.
   여러 서비스에서 동시에 에러가 나면 공통으로 의존하는 대상(Redis, DB)부터 확인한다.
-- 로그는 모두 JSON이다. 엔진: level, message, 예외는 stack_trace.
+- 로그는 모두 JSON이다. 엔진: level, message, 예외는 stack_trace, 요청 처리 중이면 trace_id.
   relay: level, message, 로그 종류는 event(예: redis_error), 에러 내용은 err, 일부는 reason.
   예: {namespace="auction", service="realtime-relay"} | json | level="ERROR"
+- 트레이스(Tempo, 보관 7일): 엔진의 요청마다 HTTP 요청, DB 쿼리, Redis 발행('redis publish auction_events') 구간과
+  소요 시간이 기록된다. relay는 아직 계측 전이라 트레이스에 없을 수 있다. 엔진이 꺼져 있던 시간대에는 트레이스도 없다."
 - Hikari 커넥션 풀은 엔진 Pod당 기본 10개(전체 20개), 획득 대기 30초.
 - 배포 이미지 태그는 커밋 SHA다. 이미지가 직전과 같은데 새 revision이 생겼다면 설정(환경변수, 리소스 등)만 바꾼 배포다."""
 
@@ -45,7 +47,10 @@ ALERT_STEPS = """## 진행 방법
    [사람] 항목(로그 원문, exec, DB 접속 등)은 실행할 수 없으니 human_checks에 남긴다.
 2. 메시지에 이미 첨부된 자동 조회 결과는 다시 조회하지 않는다.
 3. 원인이 좁혀지면 더 조회하지 말고 결론을 낸다. 도구 호출은 필요한 것만 한다(보통 3~8회).
-4. 조회 결과가 오류면 쿼리를 고쳐 한 번 더 시도하고, 그래도 안 되면 확인하지 못한 것으로 남긴다."""
+4. 조회 결과가 오류면 쿼리를 고쳐 한 번 더 시도하고, 그래도 안 되면 확인하지 못한 것으로 남긴다.
+5. 에러율/지연 알람에서 지표와 로그만으로 실패 구간이 분명하지 않으면 트레이스로 좁힌다.
+   query_loki 결과 줄 끝의 trace_id를 get_trace로 열거나, search_traces로 알람 시간대의 에러/느린 트레이스를 찾는다.
+   트레이스 1~2개면 충분하다. 실패/지연 구간(예: Redis 발행 1초 + 에러, DB 쿼리 지연)을 evidence에 trace_id와 함께 쓴다."""
 
 RULES = """## 결과 작성 규칙
 - 한국어로, 당직자가 1분 안에 읽을 수 있게 짧게 쓴다.

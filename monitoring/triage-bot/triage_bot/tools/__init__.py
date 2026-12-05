@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from ..masking import scrub
-from . import kubernetes, loki, prometheus, runbook
+from . import kubernetes, loki, prometheus, runbook, tempo
 from .http import ToolError
 
 OUTPUT_LIMIT = 6000
@@ -37,7 +37,7 @@ _NAMESPACE = {"type": "string", "enum": list(kubernetes.NAMESPACES)}
 
 class Toolbox:
     def __init__(self, prometheus_url: str, loki_url: str, runbook_dir: str,
-                 kube: kubernetes.KubeClient | None = None):
+                 kube: kubernetes.KubeClient | None = None, tempo_url: str = "http://tempo:3200"):
         kube = kube or kubernetes.KubeClient()
         self.tools = {tool.name: tool for tool in [
             Tool(
@@ -52,12 +52,38 @@ class Toolbox:
                 "query_loki",
                 'LogQL 조회 (최신순). 스트림 선택자에 namespace="auction" 또는 "monitoring" 조건이 필수다. '
                 '라벨: namespace, service(앱 이름, 예: auction-engine, auction-db), pod, container. '
-                '엔진 로그는 JSON이라 | json | level="ERROR" 로 거른다. count_over_time 같은 지표 쿼리도 된다.',
+                '엔진 로그는 JSON이라 | json | level="ERROR" 로 거른다. count_over_time 같은 지표 쿼리도 된다. '
+                '요청 처리 중 찍힌 줄은 끝에 trace_id=...가 붙는다 (get_trace로 그 요청의 트레이스를 연다). '
+                '특정 트레이스의 로그만 보려면 {namespace="auction"} |= "<trace_id>".',
                 _schema({"logql": {"type": "string"}, "minutes": _MINUTES,
                          "limit": {"type": "integer", "minimum": 1, "maximum": 100,
                                    "description": "최대 줄 수, 기본 50"}},
                         ["logql"]),
                 lambda logql, minutes=30, limit=50: loki.query(loki_url, logql, minutes, limit),
+            ),
+            Tool(
+                "search_traces",
+                "TraceQL로 Tempo의 트레이스(요청 하나의 서비스 간 경로)를 검색한다 (최신순). 트레이스마다 trace_id, "
+                "루트 요청(예: POST /api/bids), 전체 소요 시간, 조건에 맞은 span을 돌려준다. "
+                "알람 시간대의 에러/느린 요청을 찾을 때 쓰고, 찾은 trace_id는 get_trace로 연다. "
+                "계측 범위: auction-engine(HTTP 요청, DB 쿼리, 'redis publish auction_events' 발행 구간). "
+                'resource.service.name은 Loki의 service 라벨과 같다. 예: {resource.service.name="auction-engine" && status=error}, '
+                '{resource.service.name="auction-engine" && duration > 1s}, {span.http.response.status_code >= 500}, '
+                '{name="redis publish auction_events" && status=error}, {span.db.system="postgresql" && duration > 500ms}',
+                _schema({"traceql": {"type": "string", "description": "TraceQL 식 ({ 조건 }으로 시작)"},
+                         "minutes": _MINUTES,
+                         "limit": {"type": "integer", "minimum": 1, "maximum": tempo.MAX_TRACES,
+                                   "description": "최대 트레이스 수, 기본 10"}},
+                        ["traceql"]),
+                lambda traceql, minutes=30, limit=10: tempo.search(tempo_url, traceql, minutes, limit),
+            ),
+            Tool(
+                "get_trace",
+                "trace_id 하나의 구간(span) 트리: 서비스, 구간 이름, 소요 시간, 시작 시각 차이, HTTP/DB 주요 속성, "
+                "에러 구간과 예외 메시지. 요청이 어느 구간에서 실패했는지, 어디서 시간이 걸렸는지 확인할 때 쓴다. "
+                "trace_id는 search_traces 결과나 query_loki 결과(줄 끝의 trace_id=...)에서 얻는다.",
+                _schema({"trace_id": {"type": "string", "description": "16진수 32자"}}, ["trace_id"]),
+                lambda trace_id: tempo.get(tempo_url, trace_id),
             ),
             Tool(
                 "k8s_status",

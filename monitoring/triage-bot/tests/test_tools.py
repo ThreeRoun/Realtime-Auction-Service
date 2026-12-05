@@ -12,7 +12,7 @@ from triage_bot import snapshot  # noqa: E402
 from triage_bot.alerts import parse_payload  # noqa: E402
 from triage_bot.analyzer import Analysis  # noqa: E402
 from triage_bot.discord import build_message  # noqa: E402
-from triage_bot.tools import OUTPUT_LIMIT, Toolbox, kubernetes, loki, prometheus, runbook  # noqa: E402
+from triage_bot.tools import OUTPUT_LIMIT, Toolbox, kubernetes, loki, prometheus, runbook, tempo  # noqa: E402
 from triage_bot.tools.http import ToolError  # noqa: E402
 
 RUNBOOK_DIR = str(Path(__file__).resolve().parents[3] / "docs/runbooks")
@@ -146,6 +146,134 @@ class LokiTest(unittest.TestCase):
             text = loki.query("http://loki", '{namespace="auction"}', limit=5)
         self.assertIn("상한 도달", text)
 
+    def test_trace_id_is_kept_even_for_long_lines(self):
+        lines = [
+            json.dumps({"level": "ERROR", "message": "x" * 1000, "trace_id": TRACE_ID.upper(), "span_id": "b" * 16}),
+            json.dumps({"level": "INFO", "message": "no trace"}),
+            json.dumps({"level": "INFO", "message": "bad trace", "trace_id": "not-hex"}),
+        ]
+        with patch_get(self.stream(*lines)):
+            text = loki.query("http://loki", '{namespace="auction"} | json')
+        long_line = text.splitlines()[1]
+        self.assertTrue(long_line.endswith(f"… trace_id={TRACE_ID}"), long_line[-60:])
+        self.assertNotIn("not-hex", text)
+        self.assertIn("get_trace", text)
+
+    def test_no_trace_hint_without_trace_ids(self):
+        with patch_get(self.stream(json.dumps({"level": "INFO", "message": "hello"}))):
+            self.assertNotIn("get_trace", loki.query("http://loki", '{namespace="auction"}'))
+
+
+TRACE_ID = "0af7651916cd43dd8448eb211c80319c"
+
+
+def b64(hex_id: str) -> str:
+    import base64
+    return base64.b64encode(bytes.fromhex(hex_id)).decode()
+
+
+def otlp_span(span_id, name, start_ms, end_ms, parent=None, kind="SPAN_KIND_INTERNAL", error=None,
+              attrs=None, exception=None):
+    base = 1_700_000_000_000_000_000
+    span = {"traceId": b64(TRACE_ID), "spanId": b64(span_id), "name": name, "kind": kind,
+            "startTimeUnixNano": str(base + start_ms * 10**6), "endTimeUnixNano": str(base + end_ms * 10**6),
+            "attributes": [{"key": k, "value": {"intValue" if isinstance(v, int) else "stringValue": str(v)}}
+                           for k, v in (attrs or {}).items()],
+            "status": {"code": "STATUS_CODE_ERROR", "message": error} if error is not None else {}}
+    if parent:
+        span["parentSpanId"] = b64(parent)
+    if exception:
+        span["events"] = [{"name": "exception", "attributes": [
+            {"key": "exception.type", "value": {"stringValue": exception[0]}},
+            {"key": "exception.message", "value": {"stringValue": exception[1]}}]}]
+    return span
+
+
+def trace_body(*spans, service="auction-engine"):
+    return {"batches": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": service}}]},
+                         "scopeSpans": [{"scope": {"name": "x"}, "spans": list(spans)}]}]}
+
+
+class TempoTest(unittest.TestCase):
+    def test_search_summarizes_traces_newest_first(self):
+        now_ns = time.time_ns()
+        body = {"traces": [
+            {"traceID": "1234abcd", "rootServiceName": "auction-engine", "rootTraceName": "GET /api/products",
+             "startTimeUnixNano": str(now_ns - 120 * 10**9), "durationMs": 12},
+            {"traceID": TRACE_ID, "rootServiceName": "auction-engine", "rootTraceName": "POST /api/bids",
+             "startTimeUnixNano": str(now_ns - 60 * 10**9), "durationMs": 1034,
+             "spanSets": [{"matched": 1, "spans": [
+                 {"spanID": "a1", "name": "redis publish auction_events", "durationNanos": "1030000000",
+                  "attributes": [{"key": "status", "value": {"stringValue": "error"}}]}]}]},
+        ]}
+        calls = []
+        with patch_get(lambda url, params: calls.append((url, params)) or body):
+            text = tempo.search("http://tempo", '{status=error}', minutes=60, limit=5)
+        url, params = calls[0]
+        self.assertEqual(url, "http://tempo/api/search")
+        self.assertEqual((params["q"], params["limit"]), ("{status=error}", "5"))
+        self.assertEqual(int(params["end"]) - int(params["start"]), 3600)
+        self.assertIn(f"trace_id={TRACE_ID} [auction-engine: POST /api/bids] 1.03s", text)
+        self.assertIn("맞은 span 1개: redis publish auction_events 1.03s (status=error)", text)
+        # 앞의 0을 뺀 ID는 32자로 맞춘다
+        self.assertIn("trace_id=" + "0" * 24 + "1234abcd", text)
+        self.assertLess(text.index("POST /api/bids"), text.index("GET /api/products"))
+
+    def test_search_validation_and_empty(self):
+        with self.assertRaisesRegex(ToolError, "비어"):
+            tempo.search("http://tempo", " ")
+        with self.assertRaisesRegex(ToolError, "시작"):
+            tempo.search("http://tempo", 'status=error')
+        with patch_get({"traces": []}):
+            self.assertIn("결과 없음", tempo.search("http://tempo", "{status=error}"))
+
+    def test_get_trace_builds_tree_with_errors(self):
+        root, db, publish = "a" * 16, "b" * 16, "c" * 16
+        body = trace_body(
+            otlp_span(publish, "redis publish auction_events", 20, 1050, parent=root, kind="SPAN_KIND_PRODUCER",
+                      error="", exception=("RedisConnectionFailureException", "Unable to connect to Redis")),
+            otlp_span(root, "POST /api/bids", 0, 1060, kind="SPAN_KIND_SERVER",
+                      attrs={"http.request.method": "POST", "http.route": "/api/bids",
+                             "http.response.status_code": 200}),
+            otlp_span(db, "SELECT auction.product", 2, 15, parent=root, kind="SPAN_KIND_CLIENT",
+                      attrs={"db.system": "postgresql"}),
+        )
+        calls = []
+        with patch_get(lambda url, params: calls.append(url) or body):
+            text = tempo.get("http://tempo", TRACE_ID.upper())
+        self.assertEqual(calls, [f"http://tempo/api/traces/{TRACE_ID}"])
+        self.assertIn("전체 1.06s, span 3개, 에러 span 1개, 서비스: auction-engine", text)
+        self.assertIn("ERROR: RedisConnectionFailureException: Unable to connect to Redis", text)
+        tree = text[text.index("구간 트리"):]
+        self.assertIn("- [auction-engine] POST /api/bids (server) 1.06s (+0.0ms) http.request.method=POST, "
+                      "http.route=/api/bids, http.response.status_code=200", tree)
+        # 자식은 들여쓰기, 시작순 (DB → 발행)
+        self.assertIn("  - [auction-engine] SELECT auction.product (client) 13ms (+2.0ms) db.system=postgresql", tree)
+        self.assertLess(tree.index("SELECT"), tree.index("redis publish"))
+        self.assertIn(f'|= "{TRACE_ID}"', text)
+
+    def test_get_trace_errors(self):
+        with self.assertRaisesRegex(ToolError, "32자"):
+            tempo.get("http://tempo", "xyz")
+
+        def not_found(url, params):
+            raise ToolError("HTTP 404: trace not found")
+        with patch_get(not_found):
+            with self.assertRaisesRegex(ToolError, "트레이스 없음"):
+                tempo.get("http://tempo", TRACE_ID)
+        with patch_get({"batches": []}):
+            with self.assertRaisesRegex(ToolError, "트레이스 없음"):
+                tempo.get("http://tempo", TRACE_ID)
+
+    def test_get_trace_truncates_but_keeps_errors(self):
+        spans = [otlp_span("a" * 16, "root", 0, 500)]
+        spans += [otlp_span(f"{i:016x}", f"child {i}", i, i + 1, parent="a" * 16) for i in range(1, 100)]
+        spans.append(otlp_span("f" * 16, "late failure", 400, 450, parent="a" * 16, error="boom"))
+        with patch_get(trace_body(*spans)):
+            text = tempo.get("http://tempo", TRACE_ID)
+        self.assertIn("생략", text)
+        self.assertIn("late failure", text[:text.index("구간 트리")])
+
 
 class KubernetesTest(unittest.TestCase):
     def pod(self, name, phase="Running", ready=True, restarts=0, waiting=None, terminated=None):
@@ -247,7 +375,8 @@ class ToolboxTest(unittest.TestCase):
 
     def test_definitions_match_runbook_tool_names(self):
         names = {d["name"] for d in self.toolbox.definitions()}
-        self.assertEqual(names, {"query_prometheus", "query_loki", "k8s_status", "rollout_history", "get_runbook"})
+        self.assertEqual(names, {"query_prometheus", "query_loki", "search_traces", "get_trace",
+                                 "k8s_status", "rollout_history", "get_runbook"})
         documented = set()
         for path in Path(RUNBOOK_DIR).glob("*.md"):
             documented |= set(__import__("re").findall(r"\[도구: ([a-z_]+)\]", path.read_text(encoding="utf-8")))
@@ -270,6 +399,16 @@ class ToolboxTest(unittest.TestCase):
             text, _ = self.toolbox.run("query_loki", {"logql": '{namespace="auction"}', "limit": 100})
         self.assertLessEqual(len(text), OUTPUT_LIMIT + 100)
         self.assertIn("자름", text)
+
+    def test_trace_tools_use_tempo_url(self):
+        toolbox = Toolbox("http://prom", "http://loki", RUNBOOK_DIR, kube=FakeKube({}), tempo_url="http://t:3200")
+        calls = []
+        with patch_get(lambda url, params: calls.append(url) or {"traces": []}):
+            text, is_error = toolbox.run("search_traces", {"traceql": "{status=error}"})
+        self.assertFalse(is_error)
+        self.assertEqual(calls, ["http://t:3200/api/search"])
+        text, is_error = toolbox.run("get_trace", {"trace_id": "nope"})
+        self.assertTrue(is_error)
 
     def test_errors_are_returned_as_text(self):
         self.assertEqual(self.toolbox.run("delete_pod", {})[1], True)
