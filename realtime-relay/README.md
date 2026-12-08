@@ -10,6 +10,7 @@
 - **WebSocket:** `ws` (RFC 6455 표준 순수 WebSocket)
 - **Pub/Sub Client:** `ioredis`
 - **Logging:** `pino` (JSON 로그, Loki·Grafana에서 검색·집계)
+- **Tracing:** OpenTelemetry Node SDK (엔진 트레이스에 이어 붙임, Tempo에서 확인)
 
 ---
 
@@ -144,6 +145,8 @@
 | `REDIS_HOST` | `localhost` | Redis 호스트 (컨테이너 환경에서는 compose가 `auction-redis`로 지정) |
 | `REDIS_PORT` | `6379` | Redis 포트 |
 | `LOG_LEVEL` | `info` | 로그 레벨 (`debug`, `info`, `warn`, `error`) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | (없음) | 트레이스를 보낼 OTLP 주소 (예: `http://localhost:4318`). 없으면 트레이스를 끈다 |
+| `OTEL_SERVICE_NAME` | `realtime-relay` | 트레이스의 서비스 이름. Loki `service` 라벨과 같아야 트레이스 ↔ 로그 이동이 된다 |
 
 ### 실행 방법
 
@@ -190,7 +193,7 @@ docker exec -it auction-redis redis-cli PUBLISH auction_events \
 | `connect` / `disconnect` | INFO | `room`, `room_type`, `members` | 클라이언트 접속·해제 (`members`는 처리 후 방 인원) |
 | `connect_rejected` | WARN | `reason` | 방 정보 없는 접속 차단 (1008) |
 | `room_delete` | INFO | `room`, `room_type` | 빈 방 정리 |
-| `broadcast` | INFO | `auction_event`, `product_id`, `sent`, `lobby_sent` | 이벤트 중계 (접속자가 없어도 0으로 기록) |
+| `broadcast` | INFO | `auction_event`, `product_id`, `sent`, `lobby_sent`, `trace_id` | 이벤트 중계 (접속자가 없어도 0으로 기록). `trace_id`는 트레이스가 켜져 있을 때만 |
 | `event_invalid` | WARN | `reason`, `auction_event` | 상품 ID가 없는 이벤트 |
 | `event_parse_error` | ERROR | `err` | JSON이 아닌 이벤트 |
 | `heartbeat_terminate` | WARN | - | 응답 없는 소켓 강제 종료 |
@@ -211,6 +214,22 @@ sum by (event) (count_over_time({service="realtime-relay"} | json | __error__=""
 ```
 
 `| __error__=""`는 JSON이 아닌 로그 줄(이전 형식 로그, 비정상 종료 시 출력 등)을 집계에서 제외합니다.
+
+### 트레이스 (OpenTelemetry)
+
+엔진은 Redis로 이벤트를 발행할 때 payload에 `traceparent`를 실어 보냅니다.
+relay는 이 값을 부모로 삼아 이벤트마다 `relay broadcast <이벤트>` 구간(CONSUMER)을 만들기 때문에,
+Tempo에서 한 트레이스 안에 엔진의 `POST /api/bids` → `redis publish auction_events` → relay 중계가 이어져 보입니다.
+
+- 구간 속성: `auction.product_id`, `relay.sent`(상품 방 전달 인원), `relay.lobby_sent`(로비 전달 인원)
+- `broadcast` 로그에 같은 `trace_id` / `span_id`가 남아 Loki 로그 줄에서 트레이스로 바로 이동할 수 있습니다.
+- `OTEL_EXPORTER_OTLP_ENDPOINT`가 없으면 아무것도 보내지 않으므로, 수집기(Alloy) 없이 실행해도 동작은 같습니다.
+- 로컬: 로그 스택과 함께 띄우면(`docker-compose.logging.yml`) 자동으로 켜집니다. k8s: `k8s/base/configmap.yaml`에 이미 설정돼 있습니다.
+
+```bash
+# 로컬에서 직접 실행하면서 로그 스택의 Alloy로 보낼 때
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 npm run dev
+```
 
 ### ⚠️ Troubleshooting
 

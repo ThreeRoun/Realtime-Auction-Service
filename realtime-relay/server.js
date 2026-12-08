@@ -7,6 +7,9 @@ const Redis = require('ioredis');
 
 const pino = require('pino');
 
+// OpenTelemetry 트레이스. OTEL_EXPORTER_OTLP_ENDPOINT가 있을 때만 켜진다 (tracing.js 참고)
+const { startBroadcastSpan, traceFields, recordError, shutdownTracing } = require('./tracing');
+
 // JSON 형식 로거.
 // 로그를 한 줄에 하나의 JSON으로 출력해서, Loki(Grafana)가 필드별로 검색 및 집계할 수 있게 한다. 
 const logger = pino({
@@ -193,9 +196,15 @@ redisSubscriber.subscribe('auction_events', (err,count) => {
 
 /* rawString은 {"event":"bid_placed","productId":"101","current_price":55000} 처럼 들어왔다고 가정. */
 redisSubscriber.on('message', (channel, rawString) => {
+  // 이벤트 하나를 중계하는 과정을 "relay broadcast" 구간으로 남긴다.
+  // 파싱 전에는 traceparent를 모르므로, 파싱에 실패하면 구간 없이 로그만 남긴다.
+  let span = null;
   try{
     // 들어온 rawString을 파싱해서 js 객체로 만들기.  
     const eventData = JSON.parse(rawString);
+
+    // 엔진이 실어 보낸 traceparent를 부모로 구간 시작 → Tempo에서 엔진의 redis publish 바로 아래에 이어진다
+    span = startBroadcastSpan(eventData);
 
     // productId와 product_id 둘 다 대응
     const pId = eventData.productId || eventData.product_id;
@@ -203,7 +212,8 @@ redisSubscriber.on('message', (channel, rawString) => {
     if(!pId){
       // reason 필드로 "왜" 문제인지 남기면, 나중에 원인별로 집계할 수 있다.
       // auction_event로 어떤 종류의 이벤트에서 빠졌는지도 함께 남긴다.
-      logger.warn({ event: 'event_invalid', reason: 'missing_product_id', auction_event: eventData.event }, '상품 ID가 없는 이벤트');
+      logger.warn({ event: 'event_invalid', reason: 'missing_product_id', auction_event: eventData.event, ...traceFields(span) }, '상품 ID가 없는 이벤트');
+      recordError(span, new Error('missing product_id'));
       return;
     }
 
@@ -211,6 +221,9 @@ redisSubscriber.on('message', (channel, rawString) => {
     const sent = broadcast(String(pId), rawString);
     // 2) 로비(상품 목록 화면)에는 필요한 필드만 추려서 전송
     const lobbySent = broadcast(LOBBY, toLobbyPayload(eventData, pId));
+
+    // 트레이스에서 "몇 명에게 보냈나"도 바로 보이게 구간에 기록
+    span.setAttributes({ 'auction.product_id': String(pId), 'relay.sent': sent, 'relay.lobby_sent': lobbySent });
 
     // 접속자가 없어도 같은 event('broadcast')로 남긴다.
     // 이렇게 해야 "총 몇 번 중계했나"를 한 번에 셀 수 있다.
@@ -222,12 +235,16 @@ redisSubscriber.on('message', (channel, rawString) => {
         product_id: String(pId),          // 어느 상품이었나
         sent,                             // 상품 방에 보낸 인원
         lobby_sent: lobbySent,            // 로비에 보낸 인원
+        ...traceFields(span),             // trace_id, span_id (트레이스가 켜져 있을 때만)
       },
       // 메시지만 상황에 따라 다르게 해서 사람이 볼 때 구분되게 한다.
       sent === 0 && lobbySent === 0 ? '이벤트 중계 (접속자 없음)' : '이벤트 중계'
     );
     } catch (err) {
-    logger.error({ event: 'event_parse_error', err: err.message }, '이벤트 파싱 실패');
+    logger.error({ event: 'event_parse_error', err: err.message, ...traceFields(span) }, '이벤트 파싱 실패');
+    recordError(span, err);
+  } finally {
+    span?.end();
   }
 });
 
@@ -368,10 +385,13 @@ const gracefulShutdown = async (signal) => {
     // 헬스 체크 등으로 열려 있는 유휴 HTTP 연결 때문에 close가 늦어지지 않도록 먼저 정리
     server.closeIdleConnections();
     server.close(() => {
-      redisSubscriber.quit().then(() => {
-        logger.info({ event: 'shutdown_complete' }, 'Redis 연결 정상 종료, 서버 종료');
-        process.exit(0);
-      });
+      redisSubscriber.quit()
+        // 아직 보내지 못한 트레이스 구간을 마저 보낸다 (실패해도 종료는 계속)
+        .then(() => shutdownTracing().catch(() => {}))
+        .then(() => {
+          logger.info({ event: 'shutdown_complete' }, 'Redis 연결 정상 종료, 서버 종료');
+          process.exit(0);
+        });
     });
   });
 };

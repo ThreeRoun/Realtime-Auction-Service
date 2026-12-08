@@ -20,7 +20,10 @@ Claude API에게 "어느 서비스에서 먼저 문제가 시작됐고, 나머�
 
 3. **마스킹**: JWT, Bearer 토큰, 이메일, IP, `password=` 류 값을 가린다.
 4. **묶기**: 같은 서비스의 같은 로그(숫자만 다른 것 포함)는 하나로 묶고 횟수, 처음/마지막 시각만 남긴다.
+   로그에 `trace_id`가 있으면 묶음마다 trace 앞 8자리를 함께 남긴다.
 5. **타임라인**: 묶음을 처음 나타난 시각 순으로 정렬한다. 가장 먼저 나온 신호가 근본 원인 후보가 된다.
+   같은 `trace_id`가 두 서비스 이상에 나타나면 **"같은 요청(trace_id)으로 이어진 로그"** 목록을 덧붙인다.
+   시각이 가까운 것만으로 엮을 때와 달리, 같은 요청에서 나온 로그라는 것이 확실하다.
 6. **AI 분석** (`--ask`): 타임라인을 Claude API에 보내고, 구조화된 출력(`output_config.format`)으로
    근본 원인 서비스, 인과 순서, 근거, 의심 원인, 확신도, 확인할 것을 받는다.
    분석할 로그가 없으면 API를 호출하지 않는다.
@@ -55,6 +58,15 @@ python3 logging/ai-log-analyzer/log_correlator.py \
   --loki-url http://<서버>/grafana/api/datasources/proxy/uid/loki --minutes 15
 ```
 
+### 요청 하나 추적 (`--trace`)
+
+Grafana 로그 줄의 `trace_id`를 넣으면, 그 요청의 로그만 **레벨과 상관없이**(INFO 포함) 서비스별로 모아
+시간순으로 보여준다. 예를 들어 엔진의 입찰 → Redis 발행 → relay 중계를 한 번에 볼 수 있다.
+
+```bash
+python3 logging/ai-log-analyzer/log_correlator.py --trace 0af7651916cd43dd8448eb211c80319c --minutes 60
+```
+
 ## 주요 옵션
 
 | 옵션 | 기본값 | 설명 |
@@ -65,6 +77,7 @@ python3 logging/ai-log-analyzer/log_correlator.py \
 | `--limit` | 500 | 서비스별 최대 로그 줄 수 |
 | `--ask` | 꺼짐 | 켜면 Claude API로 원인 분석 |
 | `--model` | `claude-haiku-5-5` | 환경변수 `AI_LOG_MODEL`로도 지정 |
+| `--trace` | (없음) | 이 `trace_id`(16진수 32자리)의 로그만 모든 레벨로 모아 본다 |
 
 ## 실행 예시
 
@@ -87,7 +100,8 @@ python3 logging/ai-log-analyzer/log_correlator.py \
 
 ## 한계
 
-- 서비스 사이를 잇는 공통 ID(trace_id, event_id)가 없어서 **시간과 서비스 라벨로만** 엮는다.
-  같은 시간대에 다른 장애가 겹치면 섞일 수 있다.
+- `trace_id`가 있는 로그(엔진, relay의 중계 로그)는 요청 단위로 엮지만, 요청과 상관없는 로그
+  (Redis 연결 오류처럼 백그라운드에서 나는 것)는 여전히 **시간과 서비스 라벨로만** 엮는다.
+  같은 시간대에 다른 장애가 겹치면 그 부분은 섞일 수 있다.
 - AI 결과는 추정이다. 확신도와 근거를 보고 사람이 판단하며, 재시작이나 롤백 같은 조치는 하지 않는다.
 - 배포 환경(compose, k3s) 정보가 프롬프트에 없어서, 확인할 것에 DNS, 방화벽 같은 일반적인 항목이 섞일 수 있다.

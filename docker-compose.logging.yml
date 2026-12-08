@@ -69,6 +69,13 @@ services:
       - OTEL_METRICS_EXPORTER=none
       - OTEL_LOGS_EXPORTER=none
 
+  # relay도 같은 방식으로 트레이스를 켠다 (realtime-relay/tracing.js).
+  # 엔진 Redis 이벤트의 traceparent를 이어 받아, 엔진 트레이스 아래에 "relay broadcast" 구간이 붙는다.
+  realtime-relay:
+    environment:
+      - OTEL_SERVICE_NAME=realtime-relay
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy:4318
+
   grafana:
     image: grafana/grafana:12.1.1
     container_name: auction-grafana
