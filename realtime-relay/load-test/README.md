@@ -30,3 +30,22 @@ node publish.js test-product 5 1000
 - `broadcast_latency`는 `publish.js`가 넣는 테스트 전용 필드 `sent_at`으로 계산하므로,
   경매 엔진의 실제 이벤트로 테스트할 때는 측정되지 않습니다.
 - 발행과 수신의 시계를 비교하므로, `publish.js`와 k6를 같은 머신에서 실행해야 정확합니다.
+
+## 입찰 API 지속 부하 테스트 (bid_load.mjs)
+
+입찰자와 관전자가 몇 분 동안 이어서 사용하는 상황을 만들어, 입찰 API 지연과 실시간 전달, 알람 반응을 확인합니다.
+
+```bash
+# realtime-relay 폴더에서 실행
+k6 run -e BASE_URL=http://localhost:3000 load-test/bid_load.mjs
+```
+
+| 옵션 | 기본값 | 의미 |
+| --- | --- | --- |
+| `BASE_URL` | `http://localhost:3000` | 프론트(nginx) 주소. `/api`, `/ws`로 엔진과 중계 엔진에 연결 |
+| `VUS` | `100` | 입찰자 수 (10초 쿨다운에 맞춰 10초마다 입찰) |
+| `VIEWERS` | `300` | 관전자 수 (웹소켓으로 상세 화면만 보고 있는 사용자) |
+| `PRODUCTS` | `3` | 테스트 상품 수 |
+
+- 시작할 때 판매자 1명, 상품, 입찰자 계정을 새로 만듭니다 (`lt_`, `[부하테스트]`로 시작, DB에 남음).
+- 결과 지표: `bid_duration`(입찰 응답 시간, p99 500ms 기준), `bid_status`(응답 코드별 건수), `ws_bid_events`(관전자가 받은 입찰 이벤트 수)
