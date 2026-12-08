@@ -127,7 +127,7 @@ groups:
           severity: critical
           service: auction-engine
         annotations:
-          summary: "실시간 이벤트 발행 실패 {{ $value | humanize }}건 (최근 5분)"
+          summary: "실시간 이벤트 발행 실패 약 {{ $value | printf \"%.0f\" }}건 (최근 5분)"
           description: "입찰/연장/마감은 DB에 반영됐지만 Redis 발행에 실패해 다른 사용자 화면에 실시간으로 반영되지 않았다. 발행마다 Redis 타임아웃(1초)만큼 응답도 느려진다. Redis 상태를 먼저 확인한다."
           runbook_url: "https://github.com/ThreeRoun/Realtime-Auction-Service/blob/baseline/docs/runbooks/AuctionEventPublishFailed.md"
 
