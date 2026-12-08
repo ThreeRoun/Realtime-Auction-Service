@@ -24,7 +24,7 @@ const RUN_ID = Date.now().toString(36); // 테스트마다 계정·상품 이름
 
 // 입찰 응답 시간만 따로 모은다 (상품 조회 요청과 섞이지 않게)
 const bidDuration = new Trend('bid_duration', true);
-// 응답 코드별 입찰 결과 (201 성공, 409 금액 부족 등 경쟁, 429 쿨다운, 5xx 장애)
+// 응답 코드별 입찰 결과 (201 성공(진 입찰 포함), 429 쿨다운, 5xx 장애)
 const bidStatus = new Counter('bid_status');
 // 관전자가 받은 실시간 입찰 이벤트 수 (입찰 성공 수 × 관전자 수에 가까워야 유실이 없는 것)
 const wsBidEvents = new Counter('ws_bid_events');
@@ -104,7 +104,7 @@ export function bidder(data) {
   const auth = { headers: { ...json.headers, Authorization: `Bearer ${token}` } };
 
   // 현재가를 읽고 "현재가 + 입찰 단위"로 입찰한다. 같은 상품에 여러 명이 동시에 입찰하므로
-  // 늦게 도착한 요청은 금액 부족(409)으로 거절되는 게 정상이다 (상품 행 잠금 경쟁 확인용).
+  // 늦게 도착한 요청은 201로 응답하지만 "진 입찰"(is_valid=false)로 기록되고, 실시간 이벤트는 발행되지 않는다.
   const product = http.get(`${BASE_URL}/api/products/${productId}`, auth);
   const amount = product.json('currentPrice') + product.json('bidUnit');
 
