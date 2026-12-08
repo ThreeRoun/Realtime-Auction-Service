@@ -245,7 +245,7 @@ python3 logging/tempo/send_test_trace.py   # 출력된 trace_id를 Grafana Explo
 
 | 대시보드 | 내용 |
 | --- | --- |
-| `auction-engine` | 인스턴스 수, 요청 수, 5xx 비율, 입찰 응답 시간(p50/95/99), HikariCP 커넥션, JVM 힙/GC/스레드, 에러·경고 로그(Loki) |
+| `auction-engine` | 인스턴스 수, 요청 수, 5xx 비율, 경매 지표(입찰 성공·거절 사유, 마감 연장, 낙찰·유찰, 이벤트 발행 실패), 입찰 응답 시간(p50/95/99), HikariCP 커넥션, JVM 힙/GC/스레드, 에러·경고 로그(Loki) |
 | `클러스터 · 서버` | CrashLoopBackOff/Pending/준비 안 된 replica, Pod 목록(상태·재시작), 컨테이너 대기·종료 사유, requests/limits, 컨테이너별 실제 CPU/메모리(limit 대비)/네트워크 사용량, 서버 CPU/메모리/디스크 |
 
 **수정 방법**: 레포의 JSON이 원본이라 Grafana UI에서는 저장할 수 없다 (`allowUiUpdates: false`, 배포 때마다 덮어쓰기 때문).
