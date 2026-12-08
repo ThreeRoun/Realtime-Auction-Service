@@ -76,6 +76,22 @@ node_filesystem_avail_bytes{job="node-exporter", mountpoint="/"} / node_filesyst
 
 5% 미만이면 → [NodeDiskSpaceCritical](NodeDiskSpaceCritical.md).
 
+### C7. 실패한 요청의 트레이스 `[도구: search_traces]` `[도구: get_trace]`
+
+C1~C6으로 원인 구간이 분명하지 않을 때, 실패한 요청 하나가 어느 구간에서 실패했는지 본다.
+C3 로그 줄 끝의 `trace_id`를 `get_trace`로 열거나, 알람 시간대의 에러 트레이스를 검색한다.
+
+```traceql
+{resource.service.name="auction-engine" && span.http.response.status_code >= 500}
+{name="redis publish auction_events" && status=error}
+```
+
+| 트레이스에 보이는 것 | 의미 | 다음 |
+| --- | --- | --- |
+| `redis publish auction_events` 구간이 에러이거나 1초 이상 | Redis 장애 (DB 저장은 됐지만 응답 지연, 실시간 중계 누락) | 조치 C |
+| DB 구간(`db.system=postgresql`)이 수 초 이상 | 락 대기 또는 커넥션 풀 고갈 | C5, 조치 B |
+| HTTP 구간만 에러이고 하위 구간은 정상 | 코드 예외 (에러 span의 예외 메시지 참고) | C2 확인 후 조치 A 또는 D |
+
 ## 조치
 
 ### A. 직전 배포로 인한 장애 → 이전 버전으로 롤백

@@ -50,7 +50,8 @@ class TriageBot:
     def __init__(self, config: Config, discord: DiscordClient | None = None, toolbox: Toolbox | None = None,
                  analyst: ClaudeAnalyst | None = None):
         self.config = config
-        self.toolbox = toolbox or Toolbox(config.prometheus_url, config.loki_url, config.runbook_dir)
+        self.toolbox = toolbox or Toolbox(config.prometheus_url, config.loki_url, config.runbook_dir,
+                                          tempo_url=config.tempo_url)
         self.analyst = analyst or ClaudeAnalyst(
             config.anthropic_api_key_file, model=config.claude_model, effort=config.claude_effort,
             max_tool_calls=config.claude_max_tool_calls, timeout_seconds=config.claude_timeout_seconds)

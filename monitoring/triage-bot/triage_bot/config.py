@@ -29,6 +29,7 @@ class Config:
     # 조회 도구 대상 (같은 monitoring 네임스페이스의 Service 이름)
     prometheus_url: str = "http://prometheus:9090"
     loki_url: str = "http://loki:3100"
+    tempo_url: str = "http://tempo:3200"
     # 이미지에 함께 넣은 docs/runbooks
     runbook_dir: str = "/app/runbooks"
     # Claude 분석: API 키 파일(Secret 마운트)이 없거나 비어 있으면 분석 없이 게시한다
@@ -52,6 +53,7 @@ class Config:
             dry_run=os.environ.get("DRY_RUN", "").lower() in {"1", "true", "yes"},
             prometheus_url=os.environ.get("PROMETHEUS_URL", cls.prometheus_url).rstrip("/"),
             loki_url=os.environ.get("LOKI_URL", cls.loki_url).rstrip("/"),
+            tempo_url=os.environ.get("TEMPO_URL", cls.tempo_url).rstrip("/"),
             runbook_dir=os.environ.get("RUNBOOK_DIR", cls.runbook_dir),
             anthropic_api_key_file=os.environ.get("ANTHROPIC_API_KEY_FILE", cls.anthropic_api_key_file),
             claude_model=os.environ.get("CLAUDE_MODEL", cls.claude_model),
