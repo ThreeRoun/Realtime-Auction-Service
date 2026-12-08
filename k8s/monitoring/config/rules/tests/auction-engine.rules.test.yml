@@ -216,3 +216,66 @@ tests:
               summary: "DB 커넥션 획득 타임아웃 발생 (최근 5분 2건)"
               description: "HikariCP 풀에서 커넥션을 얻지 못해 요청이 실패했다. DB 다운, 긴 트랜잭션, 풀 크기 부족을 확인한다."
               runbook_url: "https://github.com/ThreeRoun/Realtime-Auction-Service/blob/baseline/docs/runbooks/DbConnectionAcquireTimeout.md"
+
+  # 이벤트 발행 실패: 5분에 3건 이상이면 발생 (Redis 중단 중 입찰이 이어지는 상황)
+  - interval: 15s
+    input_series:
+      - series: 'auction_event_publish_failed_total{application="auction-engine", event="BidPlacedEvent"}'
+        values: "0x4 1 2 3 4 5x10"
+    alert_rule_test:
+      - eval_time: 1m15s
+        alertname: AuctionEventPublishFailed
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: AuctionEventPublishFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: auction-engine
+            exp_annotations:
+              summary: "실시간 이벤트 발행 실패 4건 (최근 5분)"
+              description: "입찰/연장/마감은 DB에 반영됐지만 Redis 발행에 실패해 다른 사용자 화면에 실시간으로 반영되지 않았다. 발행마다 Redis 타임아웃(1초)만큼 응답도 느려진다. Redis 상태를 먼저 확인한다."
+              runbook_url: "https://github.com/ThreeRoun/Realtime-Auction-Service/blob/baseline/docs/runbooks/AuctionEventPublishFailed.md"
+
+  # 일시적인 실패 1~2건은 넘긴다
+  - interval: 15s
+    input_series:
+      - series: 'auction_event_publish_failed_total{application="auction-engine", event="BidPlacedEvent"}'
+        values: "0x4 2x16"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AuctionEventPublishFailed
+        exp_alerts: []
+
+  # 중계 엔진 Ready Pod 0개가 2분 넘게 이어지면 발생
+  - interval: 15s
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{job="kube-state-metrics", namespace="auction", deployment="realtime-relay"}'
+        values: "2x4 0x16"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: RealtimeRelayUnavailable
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: RealtimeRelayUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: realtime-relay
+              job: kube-state-metrics
+              namespace: auction
+              deployment: realtime-relay
+            exp_annotations:
+              summary: "실시간 중계 엔진 Ready Pod 0개"
+              description: "realtime-relay가 2분 넘게 Ready Pod가 없다. 새로 접속한 사용자는 실시간 연결을 맺지 못한다. readiness(/readyz)는 Redis 구독이 끊기면 실패하므로 Redis 상태를 먼저 확인한다."
+              runbook_url: "https://github.com/ThreeRoun/Realtime-Auction-Service/blob/baseline/docs/runbooks/RealtimeRelayUnavailable.md"
+
+  # 롤링 업데이트처럼 1개라도 Ready면 뜨지 않는다
+  - interval: 15s
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{job="kube-state-metrics", namespace="auction", deployment="realtime-relay"}'
+        values: "2x4 1x16"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RealtimeRelayUnavailable
+        exp_alerts: []

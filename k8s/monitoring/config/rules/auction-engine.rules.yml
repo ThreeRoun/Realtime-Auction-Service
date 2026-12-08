@@ -112,6 +112,39 @@ groups:
           summary: "{{ $labels.uri }} p99 지연 {{ $value | humanizeDuration }} (기준 1s)"
           description: "엔드포인트별 p99 응답 시간이 5분 이상 1초를 넘었다. 슬로우 쿼리 / N+1 / 외부 의존성 지연을 의심한다."
 
+  # 실시간 반영(엔진 → Redis → 중계 엔진 → 브라우저) 경로가 끊긴 경우.
+  # Redis가 멈추면 입찰 자체는 성공하지만(DB 커밋 후 발행) 다른 사용자 화면에 반영되지 않는다.
+  # 사용자가 체감하는 증상이라 critical로 두고, 트리아지 봇이 분석하게 한다.
+  # (Redis는 Deployment라 DB용 KubeStatefulSetReplicasUnavailable에 걸리지 않고,
+  #  KubeDeploymentReplicasUnavailable은 warning에 10분 뒤라 봇까지 가지 않았다 - Redis 중단 테스트에서 발견)
+  - name: auction-engine.realtime
+    rules:
+      # 엔진이 Redis로 이벤트를 발행하지 못해 실시간 이벤트가 유실되는 중.
+      # 일시적인 1~2건(네트워크 순간 끊김)은 넘기고, 5분에 3건 이상 실패하면 판정한다.
+      - alert: AuctionEventPublishFailed
+        expr: sum(increase(auction_event_publish_failed_total{application="auction-engine"}[5m])) >= 3
+        labels:
+          severity: critical
+          service: auction-engine
+        annotations:
+          summary: "실시간 이벤트 발행 실패 {{ $value | humanize }}건 (최근 5분)"
+          description: "입찰/연장/마감은 DB에 반영됐지만 Redis 발행에 실패해 다른 사용자 화면에 실시간으로 반영되지 않았다. 발행마다 Redis 타임아웃(1초)만큼 응답도 느려진다. Redis 상태를 먼저 확인한다."
+          runbook_url: "https://github.com/ThreeRoun/Realtime-Auction-Service/blob/baseline/docs/runbooks/AuctionEventPublishFailed.md"
+
+      # 중계 엔진 Pod가 하나도 Ready가 아님 = 새로 접속하는 사용자는 실시간 연결을 못 맺는다.
+      # 중계 엔진의 /readyz는 Redis 구독이 끊기면 503이 되므로, 입찰이 없어도 Redis 장애를 여기서 잡는다.
+      # (kube-state-metrics 지표라 로컬 compose에서는 시계열이 없어 뜨지 않는다)
+      - alert: RealtimeRelayUnavailable
+        expr: kube_deployment_status_replicas_available{job="kube-state-metrics", namespace="auction", deployment="realtime-relay"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: realtime-relay
+        annotations:
+          summary: "실시간 중계 엔진 Ready Pod 0개"
+          description: "realtime-relay가 2분 넘게 Ready Pod가 없다. 새로 접속한 사용자는 실시간 연결을 맺지 못한다. readiness(/readyz)는 Redis 구독이 끊기면 실패하므로 Redis 상태를 먼저 확인한다."
+          runbook_url: "https://github.com/ThreeRoun/Realtime-Auction-Service/blob/baseline/docs/runbooks/RealtimeRelayUnavailable.md"
+
   - name: auction-engine.database
     rules:
       - alert: DbConnectionAcquireTimeout
