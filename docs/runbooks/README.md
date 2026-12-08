@@ -18,6 +18,8 @@
 | [DbConnectionAcquireTimeout](DbConnectionAcquireTimeout.md) | 엔진이 DB 커넥션을 얻지 못해 요청 실패 |
 | [KubeStatefulSetReplicasUnavailable](KubeStatefulSetReplicasUnavailable.md) | DB(auction-db)가 Ready 아님 |
 | [NodeDiskSpaceCritical](NodeDiskSpaceCritical.md) | 서버 디스크 여유 5% 미만 |
+| [AuctionEventPublishFailed](AuctionEventPublishFailed.md) | 엔진이 Redis로 실시간 이벤트를 발행하지 못함 (이벤트 유실, 입찰 응답 약 1초 지연) |
+| [RealtimeRelayUnavailable](RealtimeRelayUnavailable.md) | 실시간 중계 엔진 Ready Pod 0개 (대부분 Redis 장애) |
 
 warning 알람은 알람 메시지의 description을 우선 참고합니다 (Runbook은 critical부터 작성).
 
