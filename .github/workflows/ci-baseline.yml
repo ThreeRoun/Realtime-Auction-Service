@@ -153,3 +153,7 @@ jobs:
 
       - name: Run unit tests
         run: python -m unittest discover -s monitoring/triage-bot/tests -v
+
+      # 배포 실패 보고 스크립트 (deploy-baseline.yml의 report-failure job에서 실행)
+      - name: Run deploy-failure report tests
+        run: python -m unittest discover -s scripts/deploy-failure -v

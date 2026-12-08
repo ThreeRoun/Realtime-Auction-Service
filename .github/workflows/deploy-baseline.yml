@@ -8,6 +8,8 @@ name: Deploy to school server (baseline)
 #   4) 2~3 중 하나라도 실패하면 배포 직전 이미지로 자동 롤백
 #   5) 모니터링·로깅·알람 스택(k8s/monitoring) 적용 - 별도 job이라 실패해도 앱 롤백과 무관하고,
 #      앱 배포가 실패해도 장애 확인에 필요하므로 계속 적용한다
+#   6) 어느 job이든 실패하면 실패 정보를 트리아지 봇에 보내 Claude 분석 결과를 Discord에 게시한다
+#      (report-failure job, docs/runbooks/DeployFailed.md)
 
 on:
   push:
@@ -16,6 +18,7 @@ on:
 permissions:
   contents: read
   packages: write   # GHCR push에 필요
+  actions: read     # report-failure: 실패한 job/step과 로그 조회
 
 # 연달아 머지돼도 배포가 겹치지 않게 순서대로 실행 (진행 중인 배포는 취소하지 않음)
 concurrency:
@@ -73,6 +76,9 @@ jobs:
   deploy:
     needs: build-and-push
     runs-on: [self-hosted, school-server]
+    outputs:
+      # report-failure에서 사용: success / failure / no_previous_images / skipped(롤백 step 미실행)
+      rollback: ${{ steps.rollback.outputs.result || steps.rollback.outcome }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -154,13 +160,24 @@ jobs:
               "http://localhost${path}"
           done
 
+      # 롤백하면 실패한 Pod와 이전 컨테이너 로그가 사라지므로 먼저 남긴다.
+      # monitoring 네임스페이스 Secret에 잠시 보관하고, report-failure job이 읽어서 트리아지 봇에 보낸 뒤 지운다.
+      - name: Collect failure context
+        if: failure()
+        continue-on-error: true
+        run: |
+          bash scripts/deploy-failure/collect-cluster.sh "$NAMESPACE" \
+            "deploy-failure-${{ github.run_id }}-${{ github.run_attempt }}"
+
       - name: Roll back to previous images
+        id: rollback
         if: failure()
         run: |
           set -u
           echo "::error::배포 실패 - 배포 직전 이미지로 롤백합니다"
           if [ ! -s "$RUNNER_TEMP/previous-images" ]; then
             echo "::error::기록된 이전 이미지가 없어 자동 롤백을 건너뜁니다. 수동 확인이 필요합니다"
+            echo "result=no_previous_images" >> "$GITHUB_OUTPUT"
             exit 1
           fi
           kubectl -n "$NAMESPACE" get pods
@@ -175,6 +192,9 @@ jobs:
           done
           if [ "$status" -ne 0 ]; then
             echo "::error::롤백도 실패했습니다. 서버에서 kubectl -n $NAMESPACE get pods 로 확인하세요"
+            echo "result=failure" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=success" >> "$GITHUB_OUTPUT"
           fi
           exit "$status"
 
@@ -287,3 +307,30 @@ jobs:
             kubectl -n "$MON_NAMESPACE" get pods 2>&1 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # 배포 실패 분석: 어느 job이든 실패하면 실패 정보(실패 step, 로그 발췌, 롤백 전 클러스터 상태, 롤백 결과)를
+  # 클러스터 안의 트리아지 봇(monitoring/triage-bot)에 보낸다. 봇이 Claude로 원인과 Runbook 조치를 정리해 Discord에 게시한다.
+  # - deploy-monitoring 뒤에 실행한다: 그 job이 봇을 새 이미지로 재시작하므로 분석 도중 끊기지 않게
+  # - Anthropic API 키는 클러스터 Secret에만 있다 (CI에 두지 않음). 봇에는 kubectl exec로 Pod 내부 localhost에 보낸다
+  # - 봇에 보내지 못하면 분석 없이 Discord에 직접 알린다 (scripts/deploy-failure/report.py)
+  report-failure:
+    needs: [build-and-push, deploy, deploy-monitoring]
+    if: ${{ !cancelled() && contains(needs.*.result, 'failure') }}
+    runs-on: [self-hosted, school-server]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/deploy-failure
+
+      - name: Report to triage bot
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          # 커밋 메시지는 신뢰할 수 없는 값이라 스크립트에 직접 넣지 않고 환경변수로 넘긴다
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          CONTEXT_SECRET: deploy-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          MON_NAMESPACE: monitoring
+        run: |
+          export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"
+          python3 scripts/deploy-failure/report.py

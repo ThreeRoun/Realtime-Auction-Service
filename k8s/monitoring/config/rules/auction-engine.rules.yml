@@ -79,11 +79,18 @@ groups:
           description: "POST /api/bids 5xx가 1분 이상 2%를 넘었다. 입찰 실패는 곧바로 사용자 손실이므로 전체 API보다 기준을 낮게 잡았다. DB 락 경합/커넥션 고갈 알람을 같이 확인한다."
           runbook_url: "https://github.com/ThreeRoun/Realtime-Auction-Service/blob/baseline/docs/runbooks/BidEndpoint5xxRate.md"
 
+      # 최소 요청량: 5분에 100건 이상(0.33 req/s)일 때만 판정한다.
+      # p99는 상위 1% 요청이 정한다 - 5분 창에 요청이 100건 미만이면 상위 1%가 "가장 느린 1건"이 되어
+      # 느린 요청 단 1건(Pod 기동 직후 웜업, 일시적 락 대기 등)만으로 p99가 기준을 넘는다.
+      # 게다가 그 1건은 rate 창(5m) 동안 계속 남아 있어서 for(3m)로도 걸러지지 않는다.
+      # 100건 이상이면 느린 요청이 최소 2건(= 1% 초과)은 있어야 p99가 기준을 넘는다.
       - alert: BidEndpointLatencyHigh
         expr: |
           histogram_quantile(0.99,
             sum by (le) (rate(http_server_requests_seconds_bucket{application="auction-engine", method="POST", uri="/api/bids"}[5m]))
           ) > 0.5
+          and
+          sum(rate(http_server_requests_seconds_count{application="auction-engine", method="POST", uri="/api/bids"}[5m])) > 0.33
         for: 3m
         labels:
           severity: warning

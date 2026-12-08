@@ -17,6 +17,7 @@ from .analyzer import Analysis
 log = logging.getLogger(__name__)
 
 DESCRIPTION_LIMIT = 4000     # Discord embed description 최대 4096자
+TITLE_LIMIT = 256           # Discord embed title 최대 256자
 COLOR = {"ok": 0xF0B232, "disabled": 0x5865F2, "failed": 0x99AAB5}
 USER_AGENT = "triage-bot (Realtime-Auction-Service)"
 
@@ -28,7 +29,7 @@ class DiscordError(RuntimeError):
 CONFIDENCE = {"high": "높음", "medium": "보통", "low": "낮음"}
 
 
-def _claude_lines(analysis: Analysis) -> list[str]:
+def claude_lines(analysis: Analysis) -> list[str]:
     finding = analysis.claude.finding
     lines = [f"**판단** {finding.summary}",
              f"**추정 원인** (확신도 {CONFIDENCE.get(finding.confidence, finding.confidence)}) {finding.likely_cause}"]
@@ -39,24 +40,22 @@ def _claude_lines(analysis: Analysis) -> list[str]:
     return lines
 
 
-def _footer(job: Job, analysis: Analysis) -> str:
-    footer = f"triage-bot · job {job.job_id}"
+def footer(job_id: str, analysis: Analysis) -> str:
+    text = f"triage-bot · job {job_id}"
     result = analysis.claude
     if result:
-        footer += (f" · {result.model} · 도구 {result.tool_calls}회 · {result.seconds:.0f}초"
-                   " · AI 분석이므로 조치 전에 확인하세요")
-    return footer
+        text += (f" · {result.model} · 도구 {result.tool_calls}회 · {result.seconds:.0f}초"
+                 " · AI 분석이므로 조치 전에 확인하세요")
+    return text
 
 
-def build_message(job: Job, analysis: Analysis) -> dict:
-    lines = _claude_lines(analysis) if analysis.claude else [analysis.summary]
-    lines += ["", "**알람**"] + [f"• {d}" for d in analysis.details]
-    if analysis.runbooks:
-        lines.append("")
-        lines += [f"📘 [{name} Runbook]({url})" for name, url in sorted(analysis.runbooks.items())]
-    for title, result in analysis.snapshot:
-        # 결과 안에 ``` 가 있으면 코드 블록이 깨지므로 바꾼다
-        lines += ["", f"**{title}** (자동 조회)", "```", result.replace("```", "'''"), "```"]
+def code_block(heading: str, text: str) -> list[str]:
+    # 결과 안에 ``` 가 있으면 코드 블록이 깨지므로 바꾼다
+    return ["", heading, "```", text.replace("```", "'''"), "```"]
+
+
+def embed_message(title: str, lines: list[str], color: int, footer_text: str) -> dict:
+    """Discord webhook 메시지. 길이 제한에 맞춰 자르고, 멘션(@everyone 등)은 막는다."""
     description = "\n".join(lines)
     if len(description) > DESCRIPTION_LIMIT:
         description = description[:DESCRIPTION_LIMIT - 6]
@@ -67,12 +66,24 @@ def build_message(job: Job, analysis: Analysis) -> dict:
         "username": "triage-bot",
         "allowed_mentions": {"parse": []},
         "embeds": [{
-            "title": f"🔎 트리아지: {job.title}",
+            "title": title[:TITLE_LIMIT],
             "description": description,
-            "color": COLOR.get(analysis.status, COLOR["disabled"]),
-            "footer": {"text": _footer(job, analysis)},
+            "color": color,
+            "footer": {"text": footer_text},
         }],
     }
+
+
+def build_message(job: Job, analysis: Analysis) -> dict:
+    lines = claude_lines(analysis) if analysis.claude else [analysis.summary]
+    lines += ["", "**알람**"] + [f"• {d}" for d in analysis.details]
+    if analysis.runbooks:
+        lines.append("")
+        lines += [f"📘 [{name} Runbook]({url})" for name, url in sorted(analysis.runbooks.items())]
+    for title, result in analysis.snapshot:
+        lines += code_block(f"**{title}** (자동 조회)", result)
+    return embed_message(f"🔎 트리아지: {job.title}", lines,
+                         COLOR.get(analysis.status, COLOR["disabled"]), footer(job.job_id, analysis))
 
 
 class DiscordClient:
